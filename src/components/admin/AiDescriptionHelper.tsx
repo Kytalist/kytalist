@@ -18,6 +18,13 @@ type Props = {
   onApply: (markdown: string) => void;
 };
 
+const SOURCE_LABEL: Record<NonNullable<FormatDescriptionResult["source"]>, string> = {
+  own: "your Gemini key",
+  org: "organization Gemini key",
+  openrouter: "OpenRouter",
+  none: "kept as written",
+};
+
 const TEMPLATE_HINT = "Describe the program, who it's for";
 
 function hasUsableDescription(value: string): boolean {
@@ -189,7 +196,8 @@ export function AiDescriptionHelper({
           </div>
 
           <p className="text-[11px] font-medium leading-relaxed text-[#0B4650]/50">
-            The details you enter are sent to OpenRouter for formatting. Do not
+            The details you enter are sent to an AI provider (Google Gemini or
+            OpenRouter) for formatting. Do not
             paste private or internal information.
           </p>
 
@@ -253,8 +261,20 @@ export function AiDescriptionHelper({
                     Preview
                   </p>
                   <p className="mt-0.5 text-[11px] font-medium text-[#0B4650]/50">
-                    Generated with {result.model}
+                    {result.source === "none"
+                      ? "Formatted without AI (no model kept all the text)"
+                      : `Generated with ${result.model}`}
+                    {result.source && result.source !== "none"
+                      ? ` · ${SOURCE_LABEL[result.source] ?? result.source}`
+                      : ""}
                   </p>
+                  {result.warnings?.length ? (
+                    <ul className="mt-1 space-y-0.5 text-[11px] font-medium text-amber-700">
+                      {result.warnings.map((w) => (
+                        <li key={w}>{w}</li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
                 <button
                   type="button"

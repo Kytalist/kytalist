@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Bot,
   ExternalLink,
+  Inbox,
   LayoutDashboard,
   ListOrdered,
   Mail,
@@ -15,14 +17,22 @@ import {
   X,
 } from "lucide-react";
 import { useAdminRole } from "./AdminRoleContext";
+import { usePendingReviewCount } from "./usePendingReviewCount";
+
+const REVIEW_HREF = "/admin/review";
+const AI_SETTINGS_HREF = "/admin/ai-settings";
+/** The only sections staff can open (mirrors the AdminShell route guard). */
+const STAFF_HREFS: readonly string[] = ["/admin/listings", AI_SETTINGS_HREF];
 
 const links = [
   { href: "/admin", label: "Dashboard", icon: LayoutDashboard },
   { href: "/admin/listings", label: "Listings", icon: ListOrdered },
+  { href: REVIEW_HREF, label: "Review", icon: Inbox },
   { href: "/admin/testimonials", label: "Testimonials", icon: Sparkles },
   { href: "/admin/newsletter", label: "Newsletter", icon: Mail },
   { href: "/admin/users", label: "Users", icon: Users },
   { href: "/admin/audit", label: "Audit log", icon: ScrollText },
+  { href: AI_SETTINGS_HREF, label: "AI settings", icon: Bot },
 ] as const;
 
 type AdminSidebarProps = {
@@ -42,9 +52,11 @@ export function AdminSidebar({
 }: AdminSidebarProps) {
   const pathname = usePathname();
   const role = useAdminRole();
+  // Reviewing submissions is admin-only; staff never see the item or badge.
+  const pendingCount = usePendingReviewCount(role === "admin");
   const visibleLinks =
     role === "staff"
-      ? links.filter((link) => link.href === "/admin/listings")
+      ? links.filter((link) => STAFF_HREFS.includes(link.href))
       : links;
 
   return (
@@ -119,14 +131,23 @@ export function AdminSidebar({
               href === "/admin"
                 ? pathname === "/admin"
                 : pathname.startsWith(href);
+            const badge =
+              href === REVIEW_HREF && pendingCount && pendingCount > 0
+                ? pendingCount > 99
+                  ? "99+"
+                  : String(pendingCount)
+                : null;
+            const badgeLabel = badge
+              ? `${label} (${pendingCount} in review)`
+              : label;
             return (
               <Link
                 key={href}
                 href={href}
                 onClick={onCloseMobile}
-                title={label}
-                aria-label={collapsed ? label : undefined}
-                className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
+                title={badgeLabel}
+                aria-label={collapsed || badge ? badgeLabel : undefined}
+                className={`relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
                   collapsed ? "md:justify-center md:px-0" : ""
                 } ${
                   active
@@ -138,6 +159,22 @@ export function AdminSidebar({
                 <span className={`truncate ${collapsed ? "md:hidden" : ""}`}>
                   {label}
                 </span>
+                {badge ? (
+                  <span
+                    aria-hidden
+                    className={`ml-auto inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                      active
+                        ? "bg-white text-[#0B4650]"
+                        : "bg-[#F28F6B] text-white"
+                    } ${
+                      collapsed
+                        ? "md:absolute md:right-1.5 md:top-1 md:ml-0 md:min-w-[1rem] md:px-1 md:text-[9px]"
+                        : ""
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                ) : null}
               </Link>
             );
           })}

@@ -12,12 +12,30 @@ import type {
   FormatDescriptionRequest,
   FormatDescriptionResult,
   AiQuotaResult,
+  AiSettings,
+  AiSettingsUpdate,
+  AiTeamUsageRow,
+  AiTestResult,
   ItemEnvelope,
   ListEnvelope,
+  ReviewCount,
+  ReviewItem,
+  ReviewStatusFilter,
   SignedUpload,
   SubscriberRow,
   TestimonialAdmin,
 } from "@/lib/api/adminTypes";
+
+/** An API error that also carries the response's `error.details`. */
+export class AdminApiError extends ApiError {
+  readonly details: unknown;
+
+  constructor(message: string, status: number, code?: string, details?: unknown) {
+    super(message, status, code);
+    this.name = "AdminApiError";
+    this.details = details;
+  }
+}
 
 function buildUrl(path: string, searchParams?: SearchParamsInit): string {
   const base = getApiBaseUrl().replace(/\/+$/, "");
@@ -35,18 +53,18 @@ function buildUrl(path: string, searchParams?: SearchParamsInit): string {
 async function adminFetch<T>(
   path: string,
   token: string | null,
-  init: RequestInit & { json?: unknown } = {},
+  init: RequestInit & { json?: unknown; searchParams?: SearchParamsInit } = {},
 ): Promise<T> {
   if (!token) {
     throw new ApiError("You must be signed in", 401, "UNAUTHORIZED");
   }
-  const { json, headers: hdr, ...rest } = init;
+  const { json, searchParams, headers: hdr, ...rest } = init;
   const headers = new Headers(hdr);
   headers.set("Authorization", `Bearer ${token}`);
   if (json !== undefined && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
-  const res = await fetch(buildUrl(path), {
+  const res = await fetch(buildUrl(path, searchParams), {
     cache: "no-store",
     ...rest,
     headers,
@@ -55,6 +73,7 @@ async function adminFetch<T>(
   if (!res.ok) {
     let message = `Request failed: ${res.status}`;
     let code: string | undefined;
+    let details: unknown;
     try {
       const body = (await res.json()) as {
         error?: { message?: string; code?: string; details?: unknown };
@@ -62,13 +81,14 @@ async function adminFetch<T>(
       if (body?.error?.message) message = body.error.message;
       if (body?.error?.code) code = body.error.code;
       if (body?.error?.details) {
+        details = body.error.details;
         console.error("API validation details:", body.error.details);
         message = `${message}: ${JSON.stringify(body.error.details)}`;
       }
     } catch {
       /* ignore */
     }
-    throw new ApiError(message, res.status, code);
+    throw new AdminApiError(message, res.status, code, details);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -96,6 +116,8 @@ export async function adminListListings(
     status?: string;
     category?: string;
     q?: string;
+    /** "me" or a user id: listings that user submitted or authored. */
+    addedBy?: string;
     limit?: number;
     offset?: number;
   },
@@ -206,6 +228,78 @@ export async function adminGetAiQuota(
   );
 }
 
+/** Own Gemini key, routing and usage (admin + staff). */
+export async function getMyAiSettings(
+  token: string | null,
+): Promise<ItemEnvelope<AiSettings>> {
+  return adminFetch<ItemEnvelope<AiSettings>>("/me/ai-settings", token, {
+    method: "GET",
+  });
+}
+
+/**
+ * Save/delete the own key and/or overrides. 400 `INVALID_AI_KEY` when Google
+ * rejects the key; 503 `AI_KEYS_NOT_CONFIGURED` when the server cannot
+ * encrypt keys.
+ */
+export async function updateMyAiSettings(
+  token: string | null,
+  body: AiSettingsUpdate,
+): Promise<ItemEnvelope<AiSettings>> {
+  return adminFetch<ItemEnvelope<AiSettings>>("/me/ai-settings", token, {
+    method: "PUT",
+    json: body,
+  });
+}
+
+/** One tiny call on the first lite model with the active key. */
+export async function testMyAiSettings(
+  token: string | null,
+): Promise<ItemEnvelope<AiTestResult>> {
+  return adminFetch<ItemEnvelope<AiTestResult>>("/me/ai-settings/test", token, {
+    method: "POST",
+  });
+}
+
+/** Test the organization default key (admin only). */
+export async function adminTestOrgAiSettings(
+  token: string | null,
+): Promise<ItemEnvelope<AiTestResult>> {
+  return adminFetch<ItemEnvelope<AiTestResult>>("/admin/ai-settings/test", token, {
+    method: "POST",
+  });
+}
+
+/** Organization default key (admin only). */
+export async function adminGetOrgAiSettings(
+  token: string | null,
+): Promise<ItemEnvelope<AiSettings>> {
+  return adminFetch<ItemEnvelope<AiSettings>>("/admin/ai-settings", token, {
+    method: "GET",
+  });
+}
+
+export async function adminUpdateOrgAiSettings(
+  token: string | null,
+  body: AiSettingsUpdate,
+): Promise<ItemEnvelope<AiSettings>> {
+  return adminFetch<ItemEnvelope<AiSettings>>("/admin/ai-settings", token, {
+    method: "PUT",
+    json: body,
+  });
+}
+
+/** Per-credential usage for a day (YYYY-MM-DD, America/Los_Angeles). */
+export async function adminGetAiUsage(
+  token: string | null,
+  day?: string,
+): Promise<ItemEnvelope<AiTeamUsageRow[]>> {
+  return adminFetch<ItemEnvelope<AiTeamUsageRow[]>>("/admin/ai-usage", token, {
+    method: "GET",
+    searchParams: day ? { day } : undefined,
+  });
+}
+
 export async function adminRequestListingImageUpload(
   token: string | null,
   filename: string,
@@ -314,7 +408,16 @@ export async function adminBroadcastNewsletter(
 
 export async function adminListUsers(
   token: string | null,
-  params: { role?: string; q?: string; limit?: number; offset?: number },
+  params: {
+    role?: string;
+    q?: string;
+    /** "added": most listings added first. */
+    sort?: "added";
+    /** 1: only users who added at least one listing. */
+    contributors?: 1;
+    limit?: number;
+    offset?: number;
+  },
 ): Promise<ListEnvelope<AdminUser>> {
   const url = buildUrl("/admin/users", params as SearchParamsInit);
   if (!token) throw new ApiError("You must be signed in", 401, "UNAUTHORIZED");
@@ -416,6 +519,79 @@ export async function adminListAuditLogs(
     throw new ApiError(message, res.status);
   }
   return (await res.json()) as ListEnvelope<AuditLogRow>;
+}
+
+export async function adminListReview(
+  token: string | null,
+  params: { status?: ReviewStatusFilter; limit?: number; offset?: number },
+): Promise<ListEnvelope<ReviewItem>> {
+  return adminFetch<ListEnvelope<ReviewItem>>("/admin/review", token, {
+    method: "GET",
+    searchParams: params as SearchParamsInit,
+  });
+}
+
+export async function adminGetReviewCount(
+  token: string | null,
+): Promise<ItemEnvelope<ReviewCount>> {
+  return adminFetch<ItemEnvelope<ReviewCount>>("/admin/review/count", token, {
+    method: "GET",
+  });
+}
+
+export async function adminApproveSubmission(
+  token: string | null,
+  id: string,
+  note?: string,
+): Promise<ItemEnvelope<ReviewItem>> {
+  const trimmed = note?.trim();
+  return adminFetch<ItemEnvelope<ReviewItem>>(
+    `/admin/review/${encodeURIComponent(id)}/approve`,
+    token,
+    { method: "POST", json: trimmed ? { note: trimmed } : {} },
+  );
+}
+
+export async function adminRejectSubmission(
+  token: string | null,
+  id: string,
+  note: string,
+): Promise<ItemEnvelope<ReviewItem>> {
+  return adminFetch<ItemEnvelope<ReviewItem>>(
+    `/admin/review/${encodeURIComponent(id)}/reject`,
+    token,
+    { method: "POST", json: { note: note.trim() } },
+  );
+}
+
+export async function adminSetUserAutoApprove(
+  token: string | null,
+  id: string,
+  autoApproveSubmissions: boolean,
+): Promise<ItemEnvelope<AdminUser>> {
+  return adminFetch<ItemEnvelope<AdminUser>>(
+    `/admin/users/${encodeURIComponent(id)}/auto-approve`,
+    token,
+    { method: "PATCH", json: { autoApproveSubmissions } },
+  );
+}
+
+/**
+ * Pending/Rejected → In review (or straight to Published for auto-approved
+ * users). 422 `INCOMPLETE_LISTING` carries the missing field names in
+ * `AdminApiError.details`.
+ */
+export async function adminSendListingForReview(
+  token: string | null,
+  id: string,
+  note?: string,
+): Promise<ItemEnvelope<AdminListing>> {
+  const trimmed = note?.trim();
+  return adminFetch<ItemEnvelope<AdminListing>>(
+    `/admin/listings/${encodeURIComponent(id)}/send-for-review`,
+    token,
+    { method: "POST", json: trimmed ? { note: trimmed } : {} },
+  );
 }
 
 /** PUT file to Supabase signed upload URL (not the API). */

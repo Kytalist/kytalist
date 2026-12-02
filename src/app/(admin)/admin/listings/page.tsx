@@ -2,7 +2,8 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
   Archive,
@@ -12,15 +13,41 @@ import {
   FileText,
   Globe,
   Heart,
+  Inbox,
   MousePointerClick,
   Pencil,
   Plus,
   Search,
   Star,
+  UserRound,
   X,
+  XCircle,
 } from "lucide-react";
-import { adminListListings, adminUpdateListing } from "@/lib/api/adminApi";
-import type { AdminListing } from "@/lib/api/adminTypes";
+import {
+  useAdminRole,
+  useAdminViewer,
+} from "@/components/admin/AdminRoleContext";
+import { notifyReviewCountChanged } from "@/components/admin/usePendingReviewCount";
+import {
+  addedAtOf,
+  formatShortDate,
+  personName,
+  reviewOutcomeLabel,
+  reviewOutcomeOf,
+  type ReviewOutcome,
+} from "@/lib/admin/attribution";
+import {
+  formatAdminDateTime,
+  getListingStatusMeta,
+} from "@/lib/admin/listingStatus";
+import { listingCountsOf } from "@/lib/admin/contributors";
+import {
+  adminApproveSubmission,
+  adminListListings,
+  adminListUsers,
+  adminUpdateListing,
+} from "@/lib/api/adminApi";
+import type { AdminListing, AdminUser } from "@/lib/api/adminTypes";
 import { ApiError } from "@/lib/api/client";
 import { getSupabaseAccessToken } from "@/lib/supabase/client";
 import { deriveInitials, deriveLogoStyle } from "@/lib/visual";
@@ -36,8 +63,10 @@ const categoryTint: Record<string, string> = {
 
 const statusFilters = [
   { value: "", label: "All" },
+  { value: "draft", label: "Pending" },
+  { value: "pending_review", label: "In review" },
   { value: "published", label: "Published" },
-  { value: "draft", label: "Drafts" },
+  { value: "rejected", label: "Rejected" },
 ];
 
 const categories = [
@@ -105,19 +134,184 @@ function ListingThumb({
   );
 }
 
+function pickValue(
+  value: string | null,
+  options: { value: string }[],
+): string {
+  return value && options.some((o) => o.value === value) ? value : "";
+}
+
+/** Plain-text attribution line; renders "—" when nothing is known. */
+function AddedByCell({ row }: { row: AdminListing }) {
+  const who = personName(row.addedBy);
+  const when = addedAtOf(row);
+  return (
+    <div className="min-w-0" title={row.addedBy?.email ?? undefined}>
+      <p className="max-w-[160px] truncate text-xs font-semibold text-[#0B4650]">
+        {who ?? "—"}
+      </p>
+      {when ? (
+        <p
+          className="text-[11px] font-medium text-[#0B4650]/50"
+          title={formatAdminDateTime(when) ?? undefined}
+        >
+          {formatShortDate(when)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+const outcomeTone: Record<NonNullable<ReviewOutcome>["kind"], string> = {
+  accepted: "text-[#0B8A6B]",
+  rejected: "text-[#B4532A]",
+  auto: "text-[#0B4650]/60",
+};
+
+function ReviewedCell({ row }: { row: AdminListing }) {
+  const outcome = reviewOutcomeOf(row);
+  const label = reviewOutcomeLabel(outcome);
+  if (!outcome || !label) {
+    return <span className="text-xs font-medium text-[#0B4650]/35">—</span>;
+  }
+  const by = outcome.kind === "auto" ? null : outcome.by;
+  return (
+    <div className="min-w-0" title={by?.email ?? undefined}>
+      <p
+        className={`max-w-[180px] truncate text-xs font-semibold ${outcomeTone[outcome.kind]}`}
+      >
+        {label}
+      </p>
+      {outcome.at ? (
+        <p
+          className="text-[11px] font-medium text-[#0B4650]/50"
+          title={formatAdminDateTime(outcome.at) ?? undefined}
+        >
+          {formatShortDate(outcome.at)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Compact attribution for narrow screens, under the listing title. */
+function AttributionLine({ row }: { row: AdminListing }) {
+  const who = personName(row.addedBy);
+  const when = formatShortDate(addedAtOf(row));
+  const review = reviewOutcomeLabel(reviewOutcomeOf(row));
+  const added = who
+    ? `Added by ${who}${when ? ` · ${when}` : ""}`
+    : when
+      ? `Added ${when}`
+      : null;
+  const parts = [added, review].filter(Boolean);
+  if (parts.length === 0) return null;
+  return (
+    <p className="max-w-[260px] truncate text-[11px] font-medium text-[#0B4650]/45 xl:hidden">
+      {parts.join(" · ")}
+    </p>
+  );
+}
+
 export default function AdminListingsPage() {
+  return (
+    <Suspense
+      fallback={
+        <p className="text-sm font-medium text-[#0B4650]/70">Loading…</p>
+      }
+    >
+      <ListingsTable />
+    </Suspense>
+  );
+}
+
+/**
+ * People an admin can filter "Added by" on: staff/admin accounts plus anyone
+ * with listings on record. Older API builds ignore `contributors=1` and send
+ * every user without counts, so plain users are dropped here.
+ */
+function contributorOptions(users: AdminUser[]): AdminUser[] {
+  return users.filter((u) => {
+    const c = listingCountsOf(u);
+    return u.role !== "user" || (c !== null && c.total > 0);
+  });
+}
+
+function ListingsTable() {
+  const viewerRole = useAdminRole();
+  const viewer = useAdminViewer();
+  const isAdmin = viewerRole === "admin";
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  // Filters live in the URL so they survive reloads, back/forward and links
+  // (e.g. from the dashboard's "My events" card).
+  const status = pickValue(searchParams.get("status"), statusFilters);
+  const category = pickValue(searchParams.get("category"), categories);
+  const q = searchParams.get("q")?.trim() ?? "";
+  const mineParam = searchParams.get("mine");
+  const addedByParam = searchParams.get("addedBy")?.trim() ?? "";
+  // Whose listings: "" (anyone), "me", or a user id.
+  // - Staff: the Mine/All toggle (`mine`), Mine by default; `addedBy` is ignored.
+  // - Admins: the "Added by" select (`addedBy`); `mine=1` from older links
+  //   still means "me". Their own id is shown as "me".
+  let addedBy: string;
+  if (isAdmin) {
+    const raw = addedByParam || (mineParam === "1" ? "me" : "");
+    addedBy = viewer && raw === viewer.id ? "me" : raw;
+  } else {
+    const mineOn =
+      mineParam === "1" ? true : mineParam === "0" ? false : true;
+    addedBy = mineOn ? "me" : "";
+  }
+  const mine = addedBy === "me";
+  const otherUser = addedBy !== "" && !mine;
+
+  const [contributors, setContributors] = useState<AdminUser[]>([]);
+
   const [items, setItems] = useState<AdminListing[]>([]);
   const [total, setTotal] = useState(0);
-  const [counts, setCounts] = useState({ total: 0, published: 0, draft: 0 });
-  const [offset, setOffset] = useState(0);
-  const [status, setStatus] = useState("");
-  const [category, setCategory] = useState("");
-  const [q, setQ] = useState("");
-  const [qDraft, setQDraft] = useState("");
+  const [counts, setCounts] = useState({
+    total: 0,
+    published: 0,
+    draft: 0,
+    pending: 0,
+    rejected: 0,
+  });
+  // Pagination resets whenever the filter set changes.
+  const filterKey = `${status}|${category}|${q}|${addedBy}`;
+  const [page, setPage] = useState({ key: filterKey, offset: 0 });
+  const offset = page.key === filterKey ? page.offset : 0;
+  const setOffset = (next: number | ((o: number) => number)) =>
+    setPage((p) => {
+      const current = p.key === filterKey ? p.offset : 0;
+      return {
+        key: filterKey,
+        offset: typeof next === "function" ? next(current) : next,
+      };
+    });
+  const [qDraft, setQDraft] = useState(q);
+  const [syncedQ, setSyncedQ] = useState(q);
+  if (syncedQ !== q) {
+    // The URL changed underneath us (back/forward, Clear): mirror it.
+    setSyncedQ(q);
+    setQDraft(q);
+  }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  function updateQuery(patch: Record<string, string | null>) {
+    const next = new URLSearchParams(searchParams.toString());
+    for (const [key, value] of Object.entries(patch)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    const qs = next.toString();
+    router.replace(qs ? `/admin/listings?${qs}` : "/admin/listings", {
+      scroll: false,
+    });
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -127,7 +321,8 @@ export default function AdminListingsPage() {
       const res = await adminListListings(token, {
         ...(status ? { status } : {}),
         ...(category ? { category } : {}),
-        ...(q.trim() ? { q: q.trim() } : {}),
+        ...(q ? { q } : {}),
+        ...(addedBy ? { addedBy } : {}),
         limit,
         offset,
       });
@@ -138,25 +333,34 @@ export default function AdminListingsPage() {
     } finally {
       setLoading(false);
     }
-  }, [status, category, q, offset]);
+  }, [status, category, q, addedBy, offset]);
 
   const loadCounts = useCallback(async () => {
     try {
       const token = await getSupabaseAccessToken();
-      const [all, published, draft] = await Promise.all([
-        adminListListings(token, { limit: 1 }),
-        adminListListings(token, { status: "published", limit: 1 }),
-        adminListListings(token, { status: "draft", limit: 1 }),
+      const scope = addedBy ? { addedBy } : {};
+      const [all, published, draft, pending, rejected] = await Promise.all([
+        adminListListings(token, { ...scope, limit: 1 }),
+        adminListListings(token, { ...scope, status: "published", limit: 1 }),
+        adminListListings(token, { ...scope, status: "draft", limit: 1 }),
+        adminListListings(token, {
+          ...scope,
+          status: "pending_review",
+          limit: 1,
+        }),
+        adminListListings(token, { ...scope, status: "rejected", limit: 1 }),
       ]);
       setCounts({
         total: all.meta.total,
         published: published.meta.total,
         draft: draft.meta.total,
+        pending: pending.meta.total,
+        rejected: rejected.meta.total,
       });
     } catch {
       // Counts are decorative; a failure here should not block the table.
     }
-  }, []);
+  }, [addedBy]);
 
   useEffect(() => {
     load();
@@ -166,18 +370,53 @@ export default function AdminListingsPage() {
     loadCounts();
   }, [loadCounts]);
 
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getSupabaseAccessToken();
+        const res = await adminListUsers(token, {
+          contributors: 1,
+          sort: "added",
+          limit: 200,
+        });
+        if (!cancelled) setContributors(contributorOptions(res.data));
+      } catch {
+        // The select still offers Anyone / Me without the list.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
+
+  const otherContributors = contributors.filter((u) => u.id !== viewer?.id);
+  // Name for the "Added by" chip: from the contributor list, else from a
+  // loaded row, else a generic label (e.g. an id typed into the URL).
+  const selectedPerson = otherUser
+    ? (contributors.find((u) => u.id === addedBy) ??
+      items.find((row) => row.addedBy?.id === addedBy)?.addedBy ??
+      null)
+    : null;
+  const addedByName = mine
+    ? "Me"
+    : otherUser
+      ? (personName(selectedPerson) ?? "Selected user")
+      : null;
+
+  function setAddedBy(value: string) {
+    updateQuery({ addedBy: value || null, mine: null });
+  }
+
   function onSearch(e: React.FormEvent) {
     e.preventDefault();
-    setOffset(0);
-    setQ(qDraft);
+    updateQuery({ q: qDraft.trim() || null });
   }
 
   function clearFilters() {
     setQDraft("");
-    setQ("");
-    setStatus("");
-    setCategory("");
-    setOffset(0);
+    updateQuery({ q: null, status: null, category: null });
   }
 
   async function toggleFeatured(row: AdminListing) {
@@ -222,7 +461,7 @@ export default function AdminListingsPage() {
       setNotice(
         nextStatus === "published"
           ? `“${row.title}” is now published.`
-          : `“${row.title}” moved to drafts.`,
+          : `“${row.title}” moved back to Pending.`,
       );
       await loadCounts();
       if (status) await load();
@@ -235,25 +474,72 @@ export default function AdminListingsPage() {
     }
   }
 
+  async function approveRow(row: AdminListing) {
+    setBusyId(row.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const token = await getSupabaseAccessToken();
+      const res = await adminApproveSubmission(token, row.id);
+      setItems((prev) =>
+        prev.map((item) =>
+          item.id === row.id ? { ...item, ...res.data } : item,
+        ),
+      );
+      setNotice(`“${row.title}” was approved and is now published.`);
+      notifyReviewCountChanged();
+      await loadCounts();
+      if (status) await load();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Failed to approve submission",
+      );
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const filtersActive = Boolean(q || status || category);
+  // Each card also filters the table to its status.
   const stats = [
     {
-      label: "Total",
+      status: "",
+      label: mine
+        ? "Added by me"
+        : otherUser
+          ? `Added by ${addedByName}`
+          : "Total",
       value: counts.total,
       icon: FileText,
       tint: "bg-[#0B4650] text-white",
     },
     {
+      status: "draft",
+      label: "Pending",
+      value: counts.draft,
+      icon: Archive,
+      tint: "bg-[#FFF3C9] text-[#B08D1A]",
+    },
+    {
+      status: "pending_review",
+      label: "In review",
+      value: counts.pending,
+      icon: Inbox,
+      tint: "bg-[#D6ECFB] text-[#1F6FB2]",
+    },
+    {
+      status: "published",
       label: "Published",
       value: counts.published,
       icon: Globe,
       tint: "bg-[#A3E4D7]/50 text-[#0B4650]",
     },
     {
-      label: "Drafts",
-      value: counts.draft,
-      icon: Archive,
-      tint: "bg-[#FFF3C9] text-[#B08D1A]",
+      status: "rejected",
+      label: "Rejected",
+      value: counts.rejected,
+      icon: XCircle,
+      tint: "bg-[#FFE4C4]/70 text-[#B4532A]",
     },
   ];
 
@@ -280,11 +566,18 @@ export default function AdminListingsPage() {
         </Link>
       </div>
 
-      <div className="grid grid-cols-3 gap-3">
-        {stats.map(({ label, value, icon: Icon, tint }) => (
-          <div
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        {stats.map(({ status: cardStatus, label, value, icon: Icon, tint }) => (
+          <button
             key={label}
-            className="flex items-center gap-3 rounded-3xl bg-white p-4 shadow-sm ring-1 ring-[#0B4650]/8"
+            type="button"
+            aria-pressed={status === cardStatus}
+            onClick={() => updateQuery({ status: cardStatus || null })}
+            className={`flex items-center gap-3 rounded-3xl bg-white p-4 text-left shadow-sm ring-1 transition-colors hover:bg-[#F9F8F6] ${
+              status === cardStatus
+                ? "ring-2 ring-[#0B4650]/35"
+                : "ring-[#0B4650]/8"
+            }`}
           >
             <span
               className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl ${tint}`}
@@ -292,19 +585,88 @@ export default function AdminListingsPage() {
               <Icon className="h-4 w-4" aria-hidden />
             </span>
             <div className="min-w-0">
-              <p className="text-[11px] font-semibold text-[#0B4650]/55">
+              <p
+                className="truncate text-[11px] font-semibold text-[#0B4650]/55"
+                title={label}
+              >
                 {label}
               </p>
               <p className="font-display text-lg font-bold leading-tight text-[#0B4650]">
                 {value}
               </p>
             </div>
-          </div>
+          </button>
         ))}
       </div>
 
       <div className="rounded-3xl bg-white p-4 shadow-sm ring-1 ring-[#0B4650]/8 md:p-5">
         <div className="flex flex-wrap items-center gap-3">
+          {isAdmin ? (
+            <>
+              <label className="sr-only" htmlFor="listing-added-by">
+                Added by
+              </label>
+              <select
+                id="listing-added-by"
+                value={addedBy}
+                onChange={(e) => setAddedBy(e.target.value)}
+                className={`${inputClass} max-w-full cursor-pointer rounded-full py-2.5 sm:max-w-[240px]`}
+              >
+                <option value="">Added by: Anyone</option>
+                <option value="me">Added by: Me</option>
+                {otherUser &&
+                !otherContributors.some((u) => u.id === addedBy) ? (
+                  <option value={addedBy}>Added by: {addedByName}</option>
+                ) : null}
+                {otherContributors.length > 0 ? (
+                  <optgroup label="Contributors">
+                    {otherContributors.map((u) => {
+                      const c = listingCountsOf(u);
+                      return (
+                        <option key={u.id} value={u.id}>
+                          {personName(u) ?? u.id}
+                          {c ? ` (${c.total})` : ""}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                ) : null}
+              </select>
+            </>
+          ) : (
+          <div
+            role="group"
+            aria-label="Whose listings"
+            className="flex items-center gap-1 rounded-full bg-[#F9F8F6] p-1 ring-1 ring-[#0B4650]/10"
+          >
+            {[
+              { value: true, label: "Mine" },
+              { value: false, label: "All" },
+            ].map((f) => {
+              const active = mine === f.value;
+              return (
+                <button
+                  key={f.label}
+                  type="button"
+                  aria-pressed={active}
+                  title={f.value ? "Listings added by me" : "Everyone's listings"}
+                  onClick={() => updateQuery({ mine: f.value ? "1" : "0" })}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                    active
+                      ? "bg-[#0B4650] text-white shadow-sm"
+                      : "text-[#0B4650]/70 hover:bg-white hover:text-[#0B4650]"
+                  }`}
+                >
+                  {f.value ? (
+                    <UserRound className="h-3.5 w-3.5" aria-hidden />
+                  ) : null}
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+          )}
+
           <form
             onSubmit={onSearch}
             className="relative flex min-w-[220px] flex-1 items-center"
@@ -325,7 +687,7 @@ export default function AdminListingsPage() {
           <div
             role="group"
             aria-label="Filter by status"
-            className="flex items-center gap-1 rounded-full bg-[#F9F8F6] p-1 ring-1 ring-[#0B4650]/10"
+            className="flex flex-wrap items-center gap-1 rounded-full bg-[#F9F8F6] p-1 ring-1 ring-[#0B4650]/10"
           >
             {statusFilters.map((f) => {
               const active = status === f.value;
@@ -334,10 +696,7 @@ export default function AdminListingsPage() {
                   key={f.label}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => {
-                    setOffset(0);
-                    setStatus(f.value);
-                  }}
+                  onClick={() => updateQuery({ status: f.value || null })}
                   className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
                     active
                       ? "bg-[#0B4650] text-white shadow-sm"
@@ -356,10 +715,9 @@ export default function AdminListingsPage() {
           <select
             id="listing-category"
             value={category}
-            onChange={(e) => {
-              setOffset(0);
-              setCategory(e.target.value);
-            }}
+            onChange={(e) =>
+              updateQuery({ category: e.target.value || null })
+            }
             className={`${inputClass} cursor-pointer rounded-full py-2.5`}
           >
             {categories.map((c) => (
@@ -380,6 +738,28 @@ export default function AdminListingsPage() {
             </button>
           ) : null}
         </div>
+        {isAdmin && addedByName ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-[#0B4650]/8 py-1 pl-3 pr-1 text-xs font-semibold text-[#0B4650]">
+              <UserRound className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span
+                className="truncate"
+                title={selectedPerson?.email ?? undefined}
+              >
+                Added by: {addedByName}
+              </span>
+              <button
+                type="button"
+                onClick={() => setAddedBy("")}
+                aria-label="Remove the Added by filter"
+                title="Remove filter"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#0B4650]/60 transition-colors hover:bg-[#0B4650]/10 hover:text-[#0B4650]"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden />
+              </button>
+            </span>
+          </div>
+        ) : null}
       </div>
 
       {notice ? (
@@ -403,12 +783,18 @@ export default function AdminListingsPage() {
 
       <div className="overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-[#0B4650]/8">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[880px] text-left text-sm">
+          <table className="w-full min-w-[880px] text-left text-sm xl:min-w-[1120px]">
             <thead>
               <tr className="border-b border-[#0B4650]/8 bg-[#F9F8F6]/70 text-[11px] font-bold uppercase tracking-wider text-[#0B4650]/50">
                 <th scope="col" className="px-5 py-3.5">Listing</th>
                 <th scope="col" className="px-5 py-3.5">Category</th>
                 <th scope="col" className="px-5 py-3.5">Status</th>
+                <th scope="col" className="hidden px-5 py-3.5 xl:table-cell">
+                  Added by
+                </th>
+                <th scope="col" className="hidden px-5 py-3.5 xl:table-cell">
+                  Reviewed
+                </th>
                 <th scope="col" className="px-5 py-3.5">Engagement</th>
                 <th scope="col" className="px-5 py-3.5">Featured</th>
                 <th scope="col" className="px-5 py-3.5">Updated</th>
@@ -422,7 +808,7 @@ export default function AdminListingsPage() {
                       key={`skeleton-${i}`}
                       className="border-b border-[#0B4650]/5"
                     >
-                      <td colSpan={7} className="px-5 py-3">
+                      <td colSpan={9} className="px-5 py-3">
                         <div className="h-10 animate-pulse rounded-xl bg-[#0B4650]/5" />
                       </td>
                     </tr>
@@ -431,7 +817,7 @@ export default function AdminListingsPage() {
 
               {!loading && items.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-14 text-center">
+                  <td colSpan={9} className="px-5 py-14 text-center">
                     <FileText
                       className="mx-auto h-8 w-8 text-[#0B4650]/25"
                       aria-hidden
@@ -439,12 +825,20 @@ export default function AdminListingsPage() {
                     <p className="mt-3 text-sm font-semibold text-[#0B4650]/70">
                       {filtersActive
                         ? "No listings match these filters."
-                        : "No listings yet."}
+                        : mine
+                          ? "You haven't added any listings yet."
+                          : otherUser
+                            ? `${addedByName} hasn't added any listings yet.`
+                            : "No listings yet."}
                     </p>
                     <p className="mt-1 text-xs text-[#0B4650]/50">
                       {filtersActive
                         ? "Try a different search or clear the filters."
-                        : "Create the first listing to get started."}
+                        : mine
+                          ? "Listings you create or submit from the extension show up here."
+                          : otherUser
+                            ? "Listings they create or submit from the extension show up here."
+                            : "Create the first listing to get started."}
                     </p>
                     {filtersActive ? (
                       <button
@@ -455,13 +849,28 @@ export default function AdminListingsPage() {
                         Clear filters
                       </button>
                     ) : (
+                      <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      {mine || otherUser ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            isAdmin
+                              ? setAddedBy("")
+                              : updateQuery({ mine: "0" })
+                          }
+                          className="rounded-full bg-[#0B4650]/8 px-4 py-2 text-xs font-semibold text-[#0B4650] transition-colors hover:bg-[#0B4650]/12"
+                        >
+                          Show all listings
+                        </button>
+                      ) : null}
                       <Link
                         href="/admin/listings/new"
-                        className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[#0B4650] px-4 py-2 text-xs font-semibold text-white"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#0B4650] px-4 py-2 text-xs font-semibold text-white"
                       >
                         <Plus className="h-3.5 w-3.5" aria-hidden />
                         New listing
                       </Link>
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -471,10 +880,29 @@ export default function AdminListingsPage() {
                 ? items.map((row) => {
                     const busy = busyId === row.id;
                     const published = row.status === "published";
+                    const statusMeta = getListingStatusMeta(row.status);
+                    // Submissions awaiting (or refused in) review are moved
+                    // through the review flow, not the publish toggle.
+                    const inReview =
+                      row.status === "pending_review" ||
+                      row.status === "rejected";
                     return (
                       <tr
                         key={row.id}
-                        className="border-b border-[#0B4650]/5 transition-colors last:border-0 hover:bg-[#F9F8F6]/60"
+                        onClick={(e) => {
+                          // Row click opens the editor; buttons/links inside the row keep their own action.
+                          if (
+                            (e.target as HTMLElement).closest(
+                              "a, button, input, select, textarea, label",
+                            )
+                          )
+                            return;
+                          if (window.getSelection()?.toString()) return; // user is selecting text
+                          router.push(
+                            `/admin/listings/${encodeURIComponent(row.id)}`,
+                          );
+                        }}
+                        className="cursor-pointer border-b border-[#0B4650]/5 transition-colors last:border-0 hover:bg-[#F9F8F6]/60"
                       >
                         <td className="px-5 py-3.5">
                           <div className="flex items-center gap-3">
@@ -484,12 +912,16 @@ export default function AdminListingsPage() {
                               seed={row.id}
                             />
                             <div className="min-w-0">
-                              <p className="max-w-[260px] truncate font-semibold text-[#0B4650]">
+                              <Link
+                                href={`/admin/listings/${encodeURIComponent(row.id)}`}
+                                className="block max-w-[260px] truncate font-semibold text-[#0B4650] hover:underline focus-visible:outline-2 focus-visible:outline-[#0B4650]"
+                              >
                                 {row.title}
-                              </p>
+                              </Link>
                               <p className="max-w-[260px] truncate text-xs text-[#0B4650]/55">
                                 {row.org}
                               </p>
+                              <AttributionLine row={row} />
                             </div>
                           </div>
                         </td>
@@ -505,20 +937,25 @@ export default function AdminListingsPage() {
                         </td>
                         <td className="px-5 py-3.5">
                           <span
-                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${
-                              published
-                                ? "bg-[#A3E4D7]/45 text-[#0B8A6B]"
-                                : "bg-[#FFF3C9] text-[#B08D1A]"
-                            }`}
+                            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${statusMeta.badge}`}
+                            title={
+                              row.status === "rejected" && row.reviewNote
+                                ? `Rejected: ${row.reviewNote}`
+                                : undefined
+                            }
                           >
                             <span
-                              className={`h-1.5 w-1.5 rounded-full ${
-                                published ? "bg-[#0B8A6B]" : "bg-[#B08D1A]"
-                              }`}
+                              className={`h-1.5 w-1.5 rounded-full ${statusMeta.dot}`}
                               aria-hidden
                             />
-                            {published ? "Published" : "Draft"}
+                            {statusMeta.label}
                           </span>
+                        </td>
+                        <td className="hidden px-5 py-3.5 xl:table-cell">
+                          <AddedByCell row={row} />
+                        </td>
+                        <td className="hidden px-5 py-3.5 xl:table-cell">
+                          <ReviewedCell row={row} />
                         </td>
                         <td className="px-5 py-3.5">
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-[#0B4650]/55">
@@ -595,6 +1032,22 @@ export default function AdminListingsPage() {
                         </td>
                         <td className="px-5 py-3.5">
                           <div className="flex items-center justify-end gap-1">
+                            {row.status === "pending_review" &&
+                            viewerRole === "admin" ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => approveRow(row)}
+                                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-[#0B8A6B] transition-colors hover:bg-[#A3E4D7]/35 disabled:opacity-50"
+                              >
+                                <CheckCircle2
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden
+                                />
+                                Approve
+                              </button>
+                            ) : null}
+                            {!inReview && viewerRole === "admin" ? (
                             <button
                               type="button"
                               disabled={busy}
@@ -611,6 +1064,7 @@ export default function AdminListingsPage() {
                               )}
                               {published ? "Unpublish" : "Publish"}
                             </button>
+                            ) : null}
                             <Link
                               href={`/admin/listings/${row.id}`}
                               className="inline-flex items-center gap-1.5 rounded-full bg-[#0B4650] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#062E35]"

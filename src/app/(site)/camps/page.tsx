@@ -10,6 +10,7 @@ import {
   type RawSearchParams,
 } from "@/lib/api/searchParams";
 import { mergeListingFilterOptions } from "@/lib/data";
+import { getViewerCountry } from "@/lib/viewerCountry";
 
 
 type Props = {
@@ -17,9 +18,15 @@ type Props = {
 };
 
 export default async function CampsPage({ searchParams }: Props) {
-  const raw = await searchParams;
+  const [raw, viewerCountry] = await Promise.all([
+    searchParams,
+    getViewerCountry(),
+  ]);
   const filters = parseListingsFilters(raw);
-  const params = filtersToListParams(filters, "academic", { limit: 200 });
+  const params = filtersToListParams(filters, "academic", {
+    limit: 200,
+    viewerCountry,
+  });
   const [result, metaResult] = await Promise.all([
     safeFetch(() => getListings(params), "academic"),
     safeFetch(() => getMeta(), "meta"),
@@ -43,7 +50,8 @@ export default async function CampsPage({ searchParams }: Props) {
           key={`camps:${JSON.stringify(filters)}`}
           items={items}
           hrefBase="/camps"
-          initialRegion={filters.region}
+          initialFilters={filters}
+          viewerCountry={viewerCountry}
           filterOptions={filterOptions}
           loadFailed={!result.ok}
         />

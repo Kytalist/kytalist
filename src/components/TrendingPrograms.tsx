@@ -5,12 +5,16 @@ import {
   Bookmark,
   CalendarClock,
 } from "lucide-react";
+import { LocationChip } from "@/components/ExtracurricularCard";
 import type { Listing } from "@/lib/api/types";
+import { locationBadge } from "@/lib/countries";
 import { formatCardDate } from "@/lib/format";
 import { deriveInitials, deriveLogoStyle } from "@/lib/visual";
 
 type Props = {
   items: Listing[];
+  /** Visitor's ISO-2 country; the list itself is the same for everyone. */
+  viewerCountry: string;
 };
 
 function hrefForListing(item: Listing): string {
@@ -29,7 +33,7 @@ function deadlineLabel(item: Listing): string {
   return formatCardDate(item) ?? "Rolling deadline";
 }
 
-export function TrendingPrograms({ items }: Props) {
+export function TrendingPrograms({ items, viewerCountry }: Props) {
   if (items.length === 0) return null;
 
   const featured = items.slice(0, 2);
@@ -83,6 +87,14 @@ export function TrendingPrograms({ items }: Props) {
                     <p className="truncate text-sm font-medium text-[#0B4650]/75">
                       {item.org}
                     </p>
+                    {(() => {
+                      const badge = locationBadge(item, viewerCountry);
+                      return badge.kind === "local" ? null : (
+                        <span className="mt-1 flex">
+                          <LocationChip kind={badge.kind} label={badge.label} />
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 

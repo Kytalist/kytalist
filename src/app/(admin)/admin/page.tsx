@@ -9,6 +9,7 @@ import {
   CalendarDays,
   Eye,
   FileText,
+  Globe2,
   Heart,
   ListOrdered,
   Mail,
@@ -26,6 +27,7 @@ import {
 import { useEffect, useState, type ReactNode } from "react";
 import {
   adminGetStats,
+  adminGetVisitorStats,
   adminListAuditLogs,
   adminListListings,
   adminListSubscribers,
@@ -39,7 +41,10 @@ import type {
   AuditLogRow,
   TestimonialAdmin,
   UserListingCounts,
+  VisitorStats,
 } from "@/lib/api/adminTypes";
+import { useAdminRole } from "@/components/admin/AdminRoleContext";
+import { countryFlag, countryName } from "@/lib/countries";
 import { ContributionChips } from "@/components/admin/ContributionChips";
 import { personName } from "@/lib/admin/attribution";
 import {
@@ -383,6 +388,231 @@ function TopContributorsCard() {
   );
 }
 
+const VISITOR_RANGES = [7, 30, 90] as const;
+type VisitorRange = (typeof VISITOR_RANGES)[number];
+const VISITOR_TOP = 10;
+
+function visitorCountryLabel(code: string): { flag: string; name: string } {
+  if (code === "XX") return { flag: "🌐", name: "Unknown" };
+  return { flag: countryFlag(code) || "🌐", name: countryName(code) };
+}
+
+function formatDay(day: string): string {
+  // `day` is a UTC calendar date; format it without shifting time zones.
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function formatShare(share: number): string {
+  const pct = share * 100;
+  if (pct > 0 && pct < 0.1) return "<0.1%";
+  return `${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`;
+}
+
+/**
+ * Daily unique visitors by physical country (admin only). Loads on its own so
+ * a failure or an older API build never blocks the rest of the dashboard.
+ */
+function VisitorsByCountryCard() {
+  const [days, setDays] = useState<VisitorRange>(30);
+  const [result, setResult] = useState<{
+    days: VisitorRange;
+    stats: VisitorStats | null;
+    failed: boolean;
+  } | null>(null);
+  const [showAll, setShowAll] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getSupabaseAccessToken();
+        const res = await adminGetVisitorStats(token, days);
+        if (!cancelled) setResult({ days, stats: res.data, failed: false });
+      } catch {
+        if (!cancelled) setResult({ days, stats: null, failed: true });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [days]);
+
+  // Stale results (from the previous range) render as loading.
+  const current = result && result.days === days ? result : null;
+  const stats = current?.stats ?? null;
+  const countries = stats?.countries ?? [];
+  const shown = showAll ? countries : countries.slice(0, VISITOR_TOP);
+  const maxVisitors = Math.max(1, ...countries.map((c) => c.visitors));
+  const maxDaily = Math.max(1, ...(stats?.daily ?? []).map((d) => d.visitors));
+
+  const rangeToggle = (
+    <div
+      role="group"
+      aria-label="Date range"
+      className="flex items-center gap-1 rounded-full bg-[#F9F8F6] p-1 ring-1 ring-[#0B4650]/10"
+    >
+      {VISITOR_RANGES.map((r) => {
+        const active = r === days;
+        return (
+          <button
+            key={r}
+            type="button"
+            aria-pressed={active}
+            onClick={() => {
+              setDays(r);
+              setShowAll(false);
+            }}
+            className={`rounded-full px-3 py-1 text-xs font-bold transition-colors ${
+              active
+                ? "bg-[#0B4650] text-white shadow-sm"
+                : "text-[#0B4650]/70 hover:bg-white hover:text-[#0B4650]"
+            }`}
+          >
+            {r}d
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <Panel
+      title="Visitors by country"
+      subtitle={
+        stats
+          ? `Unique daily visitors · ${formatDay(stats.from)} – ${formatDay(stats.to)} (UTC)`
+          : `Unique daily visitors · last ${days} days`
+      }
+      icon={Globe2}
+      action={rangeToggle}
+    >
+      {current === null ? (
+        <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
+          <div className="h-36 animate-pulse rounded-2xl bg-[#0B4650]/5" />
+          <div className="space-y-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div
+                key={i}
+                className="h-8 animate-pulse rounded-xl bg-[#0B4650]/5"
+              />
+            ))}
+          </div>
+        </div>
+      ) : current.failed ? (
+        <Empty>Could not load visitor stats.</Empty>
+      ) : !stats || stats.total === 0 ? (
+        <div className="rounded-2xl bg-[#F9F8F6] px-4 py-8 text-center">
+          <p className="text-sm font-medium text-[#0B4650]/55">
+            No visitor data yet.
+          </p>
+          <p className="mt-1 text-xs text-[#0B4650]/45">
+            Set <code className="font-mono font-semibold">TRACK_SECRET</code>{" "}
+            in both apps to start counting.
+          </p>
+        </div>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
+          <div className="rounded-2xl bg-[#F9F8F6] p-4">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#0B4650]/55">
+              Total visitors
+            </span>
+            <p className="mt-2 font-display text-3xl font-bold leading-none text-[#0B4650]">
+              {stats.total.toLocaleString()}
+            </p>
+            <p className="mt-2 text-[11px] font-medium text-[#0B4650]/55">
+              {countries.filter((c) => c.country !== "XX").length} countries ·
+              last {stats.days} days
+            </p>
+            <div
+              className="mt-4 flex h-16 items-end gap-px"
+              role="img"
+              aria-label={`Daily visitors, ${formatDay(stats.from)} to ${formatDay(stats.to)}`}
+            >
+              {stats.daily.map((d) => (
+                <div
+                  key={d.day}
+                  title={`${formatDay(d.day)}: ${d.visitors.toLocaleString()}`}
+                  className="group flex h-full min-w-0 flex-1 items-end"
+                >
+                  <div
+                    className={`w-full rounded-t-sm transition-colors ${
+                      d.visitors > 0
+                        ? "bg-[#0B4650]/70 group-hover:bg-[#0B4650]"
+                        : "bg-[#0B4650]/10"
+                    }`}
+                    style={{
+                      height: `${Math.max(4, (d.visitors / maxDaily) * 100)}%`,
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="mt-1.5 flex justify-between text-[10px] font-semibold text-[#0B4650]/40">
+              <span>{formatDay(stats.from)}</span>
+              <span>{formatDay(stats.to)}</span>
+            </div>
+          </div>
+
+          <div>
+            <ol className="space-y-3">
+              {shown.map((c, i) => {
+                const { flag, name } = visitorCountryLabel(c.country);
+                return (
+                  <li key={c.country}>
+                    <div className="mb-1 flex items-center gap-2.5">
+                      <span className="w-5 shrink-0 text-right text-[11px] font-bold text-[#0B4650]/40">
+                        {i + 1}
+                      </span>
+                      <span aria-hidden className="text-base leading-none">
+                        {flag}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold text-[#0B4650]">
+                        {name}
+                      </span>
+                      <span className="shrink-0 text-xs font-bold text-[#0B4650]">
+                        {c.visitors.toLocaleString()}
+                      </span>
+                      <span className="w-12 shrink-0 text-right text-[11px] font-semibold text-[#0B4650]/50">
+                        {formatShare(c.share)}
+                      </span>
+                    </div>
+                    <div className="ml-[1.875rem] h-1.5 overflow-hidden rounded-full bg-[#0B4650]/8">
+                      <div
+                        className={`h-full rounded-full ${
+                          c.country === "XX" ? "bg-[#0B4650]/35" : "bg-[#0B4650]"
+                        }`}
+                        style={{
+                          width: `${Math.max(2, (c.visitors / maxVisitors) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+            {countries.length > VISITOR_TOP ? (
+              <button
+                type="button"
+                aria-expanded={showAll}
+                onClick={() => setShowAll((v) => !v)}
+                className="mt-4 text-xs font-bold text-[#0B4650]/55 transition-colors hover:text-[#0B4650]"
+              >
+                {showAll
+                  ? "Show top 10"
+                  : `Show all ${countries.length} countries`}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 function Empty({ children }: { children: ReactNode }) {
   return (
     <p className="rounded-2xl bg-[#F9F8F6] px-4 py-8 text-center text-sm font-medium text-[#0B4650]/55">
@@ -392,6 +622,7 @@ function Empty({ children }: { children: ReactNode }) {
 }
 
 export default function AdminDashboardPage() {
+  const isAdmin = useAdminRole() === "admin";
   const [data, setData] = useState<DashboardData>(EMPTY);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -674,6 +905,8 @@ export default function AdminDashboardPage() {
         <MyEventsCard />
         <TopContributorsCard />
       </div>
+
+      {isAdmin ? <VisitorsByCountryCard /> : null}
 
       <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
         <Panel

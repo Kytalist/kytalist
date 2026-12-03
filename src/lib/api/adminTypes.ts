@@ -12,7 +12,10 @@ export type AdminListing = Omit<Listing, "eventStartAt" | "eventEndAt"> & {
   eventStartAt: string | null;
   eventEndAt: string | null;
   featured: boolean;
+  /** Legacy; derived server-side from `country`. Do not send. */
   international: boolean;
+  /** ISO-2 (uppercase) where the event happens; null = online / worldwide. */
+  country: string | null;
   trendingOrder: number | null;
   publishedAt: string | null;
   createdAt: string;
@@ -104,6 +107,25 @@ export type AdminStats = {
   };
 };
 
+/** `GET /admin/stats/visitors` (admin only). Days are UTC `YYYY-MM-DD`. */
+export type VisitorStats = {
+  from: string;
+  to: string;
+  days: number;
+  /** Sum of daily unique visitors in the range. */
+  total: number;
+  /** Desc by visitors; `share` is 0..1; "XX" = unknown country. */
+  countries: { country: string; visitors: number; share: number }[];
+  /** Every day in the range, zero-filled, ascending. */
+  daily: { day: string; visitors: number }[];
+};
+
+/** `GET /admin/listings/countries`: listing count per country (null = online). */
+export type ListingCountryCount = {
+  country: string | null;
+  count: number;
+};
+
 export type TestimonialAdmin = {
   id: string;
   name: string;
@@ -153,6 +175,8 @@ export type FormatDescriptionRequest = {
   org?: string;
   location?: string;
   region?: string;
+  /** ISO-2 country of the event; adds "Country: <name>" to the AI prompt. */
+  country?: string;
   category?: "academic" | "professional" | "competition" | "opportunity";
   deadline?: string;
   deadlineAt?: string;

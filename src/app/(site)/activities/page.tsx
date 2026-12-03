@@ -10,6 +10,7 @@ import {
   type RawSearchParams,
 } from "@/lib/api/searchParams";
 import { mergeListingFilterOptions } from "@/lib/data";
+import { getViewerCountry } from "@/lib/viewerCountry";
 
 
 /**
@@ -23,7 +24,10 @@ type Props = {
 };
 
 export default async function ActivitiesPage({ searchParams }: Props) {
-  const raw = await searchParams;
+  const [raw, viewerCountry] = await Promise.all([
+    searchParams,
+    getViewerCountry(),
+  ]);
   const parsed = parseListingsFilters(raw);
   // A stale `?type=TechContest` link has nothing to show here; fall back to the
   // unfiltered catalog instead of rendering a dead filter chip.
@@ -31,7 +35,10 @@ export default async function ActivitiesPage({ searchParams }: Props) {
     parsed.type.includes(HIDDEN_TYPE as ExtracurricularType)
       ? { ...parsed, type: [] }
       : parsed;
-  const params = filtersToListParams(filters, "all", { limit: 200 });
+  const params = filtersToListParams(filters, "all", {
+    limit: 200,
+    viewerCountry,
+  });
 
   const [result, metaResult] = await Promise.all([
     safeFetch(() => getListings(params), "activities"),
@@ -63,6 +70,7 @@ export default async function ActivitiesPage({ searchParams }: Props) {
           hrefBase="/activities"
           category="all"
           filterOptions={filterOptions}
+          viewerCountry={viewerCountry}
           loadFailed={!result.ok}
         />
       </main>

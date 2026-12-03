@@ -10,14 +10,21 @@ import {
   type RawSearchParams,
 } from "@/lib/api/searchParams";
 import { mergeListingFilterOptions } from "@/lib/data";
+import { getViewerCountry } from "@/lib/viewerCountry";
 
 
 type Props = { searchParams: Promise<RawSearchParams> };
 
 export default async function OpportunitiesPage({ searchParams }: Props) {
-  const raw = await searchParams;
+  const [raw, viewerCountry] = await Promise.all([
+    searchParams,
+    getViewerCountry(),
+  ]);
   const filters = parseListingsFilters(raw);
-  const params = filtersToListParams(filters, "opportunity", { limit: 200 });
+  const params = filtersToListParams(filters, "opportunity", {
+    limit: 200,
+    viewerCountry,
+  });
   const [result, metaResult] = await Promise.all([
     safeFetch(() => getListings(params), "opportunity"),
     safeFetch(() => getMeta(), "meta"),
@@ -36,7 +43,7 @@ export default async function OpportunitiesPage({ searchParams }: Props) {
         <PageHero
           eyebrow="Opportunities"
           title="Exchange programs, conferences & MUN worldwide."
-          description="Find global opportunities across every format. Filter by type, region, grade, and cost to discover the ones worth your time."
+          description="Find global opportunities across every format. Filter by type, location, grade, and cost to discover the ones worth your time."
         />
         <ExtracurricularsExplorer
           key={`opportunities:${JSON.stringify(filters)}`}
@@ -46,6 +53,7 @@ export default async function OpportunitiesPage({ searchParams }: Props) {
           hrefBase="/opportunities"
           category="opportunity"
           filterOptions={filterOptions}
+          viewerCountry={viewerCountry}
           loadFailed={!result.ok}
         />
       </main>

@@ -35,7 +35,13 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=
 
 # Optional: competition backend merged into /competition.
 NEXT_PUBLIC_CONTEST_BACKEND_API=https://kytalist-cp-backend.vercel.app/api
+
+# Server only. Visitor country (ISO-2) used when it can't be detected
+# (no ky_country cookie and no Vercel x-vercel-ip-country header). Default: BD.
+DEFAULT_VIEWER_COUNTRY=BD
 ```
+
+The visitor's country is resolved in `src/proxy.ts` (`?viewerCountry=XX` dev override → `ky_country` cookie → `x-vercel-ip-country` → `DEFAULT_VIEWER_COUNTRY` → `BD`) and read in server components with `getViewerCountry()` from `src/lib/viewerCountry.ts`. Visitors can change it with the country picker in the header.
 
 The `/admin` area uses Supabase Auth in the browser. The Supabase access token is sent to `api-kytalist` as `Authorization: Bearer <token>`, and the API verifies the user role.
 

@@ -1,7 +1,9 @@
+import { normalizeCountryCode } from "../countries";
 import type {
   CostOption,
   ExtracurricularType,
   ListingCategory,
+  ListingScope,
   ListingsListParams,
   ListingsSort,
 } from "./types";
@@ -28,17 +30,41 @@ const COST_VALUES = new Set<CostOption>(["Free", "Paid", "Stipend"]);
 
 const SORT_VALUES = new Set<ListingsSort>(["deadline", "alpha", "recent"]);
 
+const SCOPE_VALUES = new Set<ListingScope>(["all", "local", "international"]);
+
 export type RawSearchParams = Record<string, string | string[] | undefined>;
 
 export type ListingsFilters = {
   type: ExtracurricularType[];
   cost: CostOption[];
   grade: string[];
+  /** Legacy region filter (still parsed from old links). */
   region: string;
+  /** URL `scope`: `local` | `international`; absent = `all`. */
+  scope: ListingScope;
+  /** URL `country`: explicit ISO-2 filter (uppercase), or undefined. */
+  country?: string | undefined;
   q: string;
   sort: ListingsSort;
   past: boolean;
 };
+
+/** Filters with nothing selected (default sort unless given). */
+export function emptyListingsFilters(
+  sort: ListingsSort = "deadline",
+): ListingsFilters {
+  return {
+    type: [],
+    cost: [],
+    grade: [],
+    region: "All regions",
+    scope: "all",
+    country: undefined,
+    q: "",
+    sort,
+    past: false,
+  };
+}
 
 function pickString(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) return value[0];
@@ -73,6 +99,14 @@ export function parseListingsFilters(raw: RawSearchParams): ListingsFilters {
   const region =
     regionRaw && regionRaw !== "All regions" ? regionRaw : "All regions";
 
+  const scopeRaw = pickString(raw["scope"])?.trim().toLowerCase();
+  const scope =
+    scopeRaw && SCOPE_VALUES.has(scopeRaw as ListingScope)
+      ? (scopeRaw as ListingScope)
+      : "all";
+
+  const country = normalizeCountryCode(pickString(raw["country"])) ?? undefined;
+
   const q = pickString(raw["q"])?.trim() ?? "";
 
   const sortRaw = pickString(raw["sort"]);
@@ -83,24 +117,36 @@ export function parseListingsFilters(raw: RawSearchParams): ListingsFilters {
 
   const past = pickString(raw["past"]) === "true";
 
-  return { type, cost, grade, region, q, sort, past };
+  return { type, cost, grade, region, scope, country, q, sort, past };
 }
+
+export type FiltersToListParamsExtra = Pick<
+  ListingsListParams,
+  "limit" | "offset" | "viewerCountry"
+>;
 
 /**
  * Build the API call params from parsed filters + a fixed category.
+ *
+ * Pass the visitor's country as `extra.viewerCountry` (from
+ * `getViewerCountry()`): it enables local-first ordering and `scope`.
  */
 export function filtersToListParams(
   filters: ListingsFilters,
   category: ListingCategory | "all" = "all",
-  extra: Pick<ListingsListParams, "limit" | "offset"> = {},
+  extra: FiltersToListParamsExtra = {},
 ): ListingsListParams {
   const params: ListingsListParams = { category, sort: filters.sort };
   if (filters.type.length) params.type = filters.type.join(",");
   if (filters.cost.length) params.cost = filters.cost.join(",");
   if (filters.grade.length) params.grade = filters.grade.join(",");
   if (filters.region !== "All regions") params.region = filters.region;
+  if (filters.scope && filters.scope !== "all") params.scope = filters.scope;
+  if (filters.country) params.country = filters.country;
   if (filters.q) params.q = filters.q;
   if (filters.past) params.past = true;
+  const viewerCountry = normalizeCountryCode(extra.viewerCountry);
+  if (viewerCountry) params.viewerCountry = viewerCountry;
   if (extra.limit !== undefined) params.limit = extra.limit;
   if (extra.offset !== undefined) params.offset = extra.offset;
   return params;
@@ -117,6 +163,8 @@ export function filtersToQuery(
   if (filters.cost.length) out["cost"] = filters.cost.join(",");
   if (filters.grade.length) out["grade"] = filters.grade.join(",");
   if (filters.region !== "All regions") out["region"] = filters.region;
+  if (filters.scope && filters.scope !== "all") out["scope"] = filters.scope;
+  if (filters.country) out["country"] = filters.country;
   if (filters.q) out["q"] = filters.q;
   if (filters.sort !== "deadline") out["sort"] = filters.sort;
   if (filters.past) out["past"] = "true";
@@ -129,6 +177,8 @@ export function countActiveFilters(filters: ListingsFilters): number {
   if (filters.cost.length) n++;
   if (filters.grade.length) n++;
   if (filters.region !== "All regions") n++;
+  if (filters.scope && filters.scope !== "all") n++;
+  if (filters.country) n++;
   if (filters.q.trim()) n++;
   return n;
 }

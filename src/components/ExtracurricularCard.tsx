@@ -14,9 +14,12 @@ import { formatCardDate, formatGrades } from "@/lib/format";
 import { isEventRunning } from "@/lib/eventProgress";
 import { recordListingClick } from "@/lib/api/listings";
 import { deriveInitials, deriveLogoStyle } from "@/lib/visual";
+import { locationBadge } from "@/lib/countries";
 
 type Props = {
   item: Listing;
+  /** Visitor's ISO-2 country; decides the International / Online chip. */
+  viewerCountry: string;
   /** Render as a static preview: titles and CTA are not interactive. */
   preview?: boolean;
 };
@@ -34,7 +37,12 @@ const categoryLabel: Record<string, string> = {
   opportunity: "Opportunity",
 };
 
-export function ExtracurricularCard({ item, preview = false }: Props) {
+export function ExtracurricularCard({
+  item,
+  viewerCountry,
+  preview = false,
+}: Props) {
+  const badge = locationBadge(item, viewerCountry);
   const gradesLabel = formatGrades(item.grades);
   const eventHref = item.eventUrl?.trim();
   const detailHref = `/events/${item.id}`;
@@ -127,11 +135,7 @@ export function ExtracurricularCard({ item, preview = false }: Props) {
               In progress
             </span>
           ) : null}
-          {item.international ? (
-            <span className="rounded-full bg-[#F28F6B]/18 px-2.5 py-1 text-[11px] font-bold text-[#B4532A]">
-              International Event
-            </span>
-          ) : null}
+          <LocationChip kind={badge.kind} label={badge.label} />
           {typeLabels.map((label) => (
             <span
               key={label}
@@ -227,3 +231,28 @@ export function ExtracurricularCard({ item, preview = false }: Props) {
   );
 }
 
+
+/**
+ * Location chip shared by listing surfaces. Local events render nothing;
+ * events abroad get the coral "International" chip and online ones a teal chip.
+ */
+export function LocationChip({
+  kind,
+  label,
+  className = "px-2.5 py-1 text-[11px]",
+}: {
+  kind: "local" | "international" | "online";
+  label: string;
+  className?: string;
+}) {
+  if (kind === "local") return null;
+  const tint =
+    kind === "online"
+      ? "bg-[#A3E4D7]/45 text-[#0B4650]"
+      : "bg-[#F28F6B]/18 text-[#B4532A]";
+  return (
+    <span className={`rounded-full font-bold ${tint} ${className}`}>
+      {label}
+    </span>
+  );
+}

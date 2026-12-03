@@ -43,13 +43,23 @@ import {
 import { listingCountsOf } from "@/lib/admin/contributors";
 import {
   adminApproveSubmission,
+  adminGetListingCountries,
   adminListListings,
   adminListUsers,
   adminUpdateListing,
 } from "@/lib/api/adminApi";
-import type { AdminListing, AdminUser } from "@/lib/api/adminTypes";
+import type {
+  AdminListing,
+  AdminUser,
+  ListingCountryCount,
+} from "@/lib/api/adminTypes";
 import { ApiError } from "@/lib/api/client";
 import { getSupabaseAccessToken } from "@/lib/supabase/client";
+import {
+  countryFlag,
+  countryName,
+  normalizeCountryCode,
+} from "@/lib/countries";
 import { deriveInitials, deriveLogoStyle } from "@/lib/visual";
 
 const limit = 25;
@@ -248,6 +258,12 @@ function ListingsTable() {
   const status = pickValue(searchParams.get("status"), statusFilters);
   const category = pickValue(searchParams.get("category"), categories);
   const q = searchParams.get("q")?.trim() ?? "";
+  // "" (all), "online" (no country) or an ISO-2 code; anything else is ignored.
+  const rawCountry = searchParams.get("country")?.trim() ?? "";
+  const country =
+    rawCountry.toLowerCase() === "online"
+      ? "online"
+      : (normalizeCountryCode(rawCountry) ?? "");
   const mineParam = searchParams.get("mine");
   const addedByParam = searchParams.get("addedBy")?.trim() ?? "";
   // Whose listings: "" (anyone), "me", or a user id.
@@ -267,6 +283,9 @@ function ListingsTable() {
   const otherUser = addedBy !== "" && !mine;
 
   const [contributors, setContributors] = useState<AdminUser[]>([]);
+  const [countryCounts, setCountryCounts] = useState<ListingCountryCount[]>(
+    [],
+  );
 
   const [items, setItems] = useState<AdminListing[]>([]);
   const [total, setTotal] = useState(0);
@@ -278,7 +297,7 @@ function ListingsTable() {
     rejected: 0,
   });
   // Pagination resets whenever the filter set changes.
-  const filterKey = `${status}|${category}|${q}|${addedBy}`;
+  const filterKey = `${status}|${category}|${country}|${q}|${addedBy}`;
   const [page, setPage] = useState({ key: filterKey, offset: 0 });
   const offset = page.key === filterKey ? page.offset : 0;
   const setOffset = (next: number | ((o: number) => number)) =>
@@ -321,6 +340,7 @@ function ListingsTable() {
       const res = await adminListListings(token, {
         ...(status ? { status } : {}),
         ...(category ? { category } : {}),
+        ...(country ? { country } : {}),
         ...(q ? { q } : {}),
         ...(addedBy ? { addedBy } : {}),
         limit,
@@ -333,7 +353,7 @@ function ListingsTable() {
     } finally {
       setLoading(false);
     }
-  }, [status, category, q, addedBy, offset]);
+  }, [status, category, country, q, addedBy, offset]);
 
   const loadCounts = useCallback(async () => {
     try {
@@ -369,6 +389,22 @@ function ListingsTable() {
   useEffect(() => {
     loadCounts();
   }, [loadCounts]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getSupabaseAccessToken();
+        const res = await adminGetListingCountries(token);
+        if (!cancelled) setCountryCounts(res.data);
+      } catch {
+        // The select still offers All / Online (and the current choice).
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -416,7 +452,7 @@ function ListingsTable() {
 
   function clearFilters() {
     setQDraft("");
-    updateQuery({ q: null, status: null, category: null });
+    updateQuery({ q: null, status: null, category: null, country: null });
   }
 
   async function toggleFeatured(row: AdminListing) {
@@ -499,7 +535,10 @@ function ListingsTable() {
     }
   }
 
-  const filtersActive = Boolean(q || status || category);
+  const filtersActive = Boolean(q || status || category || country);
+  const countryOptions = countryCounts.filter(
+    (c): c is { country: string; count: number } => c.country !== null,
+  );
   // Each card also filters the table to its status.
   const stats = [
     {
@@ -727,6 +766,31 @@ function ListingsTable() {
             ))}
           </select>
 
+          <label className="sr-only" htmlFor="listing-country">
+            Filter by country
+          </label>
+          <select
+            id="listing-country"
+            value={country}
+            onChange={(e) => updateQuery({ country: e.target.value || null })}
+            className={`${inputClass} max-w-[16rem] cursor-pointer rounded-full py-2.5`}
+          >
+            <option value="">All countries</option>
+            <option value="online">🌐 Online / worldwide</option>
+            {country &&
+            country !== "online" &&
+            !countryOptions.some((c) => c.country === country) ? (
+              <option value={country}>
+                {countryFlag(country)} {countryName(country)}
+              </option>
+            ) : null}
+            {countryOptions.map((c) => (
+              <option key={c.country} value={c.country}>
+                {countryFlag(c.country)} {countryName(c.country)} ({c.count})
+              </option>
+            ))}
+          </select>
+
           {filtersActive ? (
             <button
               type="button"
@@ -919,6 +983,24 @@ function ListingsTable() {
                                 {row.title}
                               </Link>
                               <p className="max-w-[260px] truncate text-xs text-[#0B4650]/55">
+                                <span
+                                  className="mr-1"
+                                  role="img"
+                                  aria-label={
+                                    row.country
+                                      ? countryName(row.country)
+                                      : "Online / worldwide"
+                                  }
+                                  title={
+                                    row.country
+                                      ? countryName(row.country)
+                                      : "Online / worldwide"
+                                  }
+                                >
+                                  {row.country
+                                    ? countryFlag(row.country)
+                                    : "🌐"}
+                                </span>
                                 {row.org}
                               </p>
                               <AttributionLine row={row} />

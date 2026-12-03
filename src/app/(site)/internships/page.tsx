@@ -10,6 +10,7 @@ import {
   type RawSearchParams,
 } from "@/lib/api/searchParams";
 import { mergeListingFilterOptions } from "@/lib/data";
+import { getViewerCountry } from "@/lib/viewerCountry";
 
 
 type Props = {
@@ -17,9 +18,15 @@ type Props = {
 };
 
 export default async function InternshipsPage({ searchParams }: Props) {
-  const raw = await searchParams;
+  const [raw, viewerCountry] = await Promise.all([
+    searchParams,
+    getViewerCountry(),
+  ]);
   const filters = parseListingsFilters(raw);
-  const params = filtersToListParams(filters, "professional", { limit: 200 });
+  const params = filtersToListParams(filters, "professional", {
+    limit: 200,
+    viewerCountry,
+  });
   const [result, metaResult] = await Promise.all([
     safeFetch(() => getListings(params), "professional"),
     safeFetch(() => getMeta(), "meta"),
@@ -37,13 +44,14 @@ export default async function InternshipsPage({ searchParams }: Props) {
         <PageHero
           eyebrow="Careers"
           title="Internships and research roles across the country"
-          description="Paid roles, research posts, and hybrid teams from coast to coast. Use region chips to narrow the list, then confirm deadlines and eligibility on each organization’s site."
+          description="Paid roles, research posts, and hybrid teams from coast to coast. Use location chips to narrow the list, then confirm deadlines and eligibility on each organization’s site."
         />
         <ListingGrid
           key={`internships:${JSON.stringify(filters)}`}
           items={items}
           hrefBase="/internships"
-          initialRegion={filters.region}
+          initialFilters={filters}
+          viewerCountry={viewerCountry}
           filterOptions={filterOptions}
           showRegionFilter={false}
           loadFailed={!result.ok}

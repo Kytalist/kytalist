@@ -34,8 +34,11 @@ function seededShuffle<T>(list: T[], seed: number): T[] {
 export function UpcomingDeadlinesRail({
   items,
   now,
+  viewerCountry,
 }: {
   items: Listing[];
+  /** Visitor's ISO-2 country, forwarded to each card's location chip. */
+  viewerCountry: string;
   /** Request timestamp from the server, so SSR and hydration agree. */
   now: number;
 }) {
@@ -168,7 +171,7 @@ export function UpcomingDeadlinesRail({
               Closing soon
             </span>
           ) : null}
-          <ExtracurricularCard item={item} />
+          <ExtracurricularCard item={item} viewerCountry={viewerCountry} />
         </div>
       ))}
     </div>

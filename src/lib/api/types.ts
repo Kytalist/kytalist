@@ -32,7 +32,10 @@ export type Listing = {
   /** Optional organizer logo shown on event cards. */
   orgLogo?: string;
   location: string;
+  /** Legacy, Bangladesh-centric. Kept for compatibility; do not use for ordering or badges. */
   region: string;
+  /** ISO 3166-1 alpha-2 (uppercase) of where the event takes place. Null = online / worldwide. */
+  country?: string | null;
   /** Full markdown body — only returned by the listing detail endpoint. */
   description?: string;
   /** Short plain-text excerpt — returned by list/featured/trending for cards. */
@@ -62,6 +65,7 @@ export type Listing = {
   cost?: CostOption;
   grades?: string[];
   featured?: boolean;
+  /** Legacy, Bangladesh-centric. Use `country` + `locationBadge()` instead. */
   international?: boolean;
   viewCount?: number;
   clickCount?: number;
@@ -85,7 +89,10 @@ export type SortOption = {
 };
 
 export type Meta = {
+  /** Legacy region list; kept for old clients. */
   regions: string[];
+  /** Distinct ISO-2 codes of published, upcoming listings (sorted). */
+  countries?: string[];
   extracurricularTypes: string[];
   costOptions: string[];
   gradeOptions: string[];
@@ -96,6 +103,8 @@ export type ListMeta = {
   total: number;
   limit: number;
   offset: number;
+  /** Number of local events matching the filters (only when `viewerCountry` was sent). */
+  localTotal?: number;
 };
 
 export type ListResponse<T> = {
@@ -107,12 +116,20 @@ export type ItemResponse<T> = {
   data: T;
 };
 
+export type ListingScope = "all" | "local" | "international";
+
 export type ListingsListParams = {
   category?: ListingCategory | "all";
   type?: ExtracurricularType | ExtracurricularType[] | string;
   cost?: CostOption | CostOption[] | string;
   grade?: string | string[];
   region?: string;
+  /** Visitor's ISO-2 country; enables `scope` and local-first ordering. */
+  viewerCountry?: string;
+  /** `local` = in viewerCountry, `international` = elsewhere or online. */
+  scope?: ListingScope;
+  /** Explicit ISO-2 country filter. */
+  country?: string;
   q?: string;
   sort?: ListingsSort;
   past?: boolean;

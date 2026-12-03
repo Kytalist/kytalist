@@ -1,11 +1,14 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Fragment, Suspense, useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
   BadgeCheck,
   CheckCircle2,
   ChevronLeft,
+  FilePlus2,
   ChevronRight,
   Eye,
   EyeOff,
@@ -22,9 +25,18 @@ import {
   adminCreateUser,
   adminDeleteUser,
   adminListUsers,
+  adminSetUserAutoApprove,
   adminSetUserPassword,
   adminUpdateUser,
 } from "@/lib/api/adminApi";
+import { ContributionChips } from "@/components/admin/ContributionChips";
+import { Switch } from "@/components/admin/Switch";
+import { formatShortDate } from "@/lib/admin/attribution";
+import {
+  addedByListingsHref,
+  listingCountsOf,
+} from "@/lib/admin/contributors";
+import { formatAdminDateTime } from "@/lib/admin/listingStatus";
 import type { AdminUser, AdminUserRole } from "@/lib/api/adminTypes";
 import { ApiError } from "@/lib/api/client";
 import { getSupabaseAccessToken } from "@/lib/supabase/client";
@@ -53,6 +65,11 @@ const roleFilters: { value: string; label: string }[] = [
   { value: "admin", label: "Admins" },
 ];
 
+const sortOptions: { value: string; label: string }[] = [
+  { value: "", label: "Newest" },
+  { value: "added", label: "Most added" },
+];
+
 const inputClass =
   "rounded-xl border border-[#0B4650]/15 bg-white px-3.5 py-2.5 text-sm font-medium text-[#0B4650] outline-none transition-colors placeholder:text-[#0B4650]/35 focus:border-[#0B4650]/35 focus:ring-4 focus:ring-[#0B4650]/5";
 
@@ -67,14 +84,98 @@ function formatJoined(iso: string): string {
   });
 }
 
+function pickValue(
+  value: string | null,
+  options: { value: string }[],
+): string {
+  return value && options.some((o) => o.value === value) ? value : "";
+}
+
+/**
+ * Listings this user added: total, per-status chips and when they last added
+ * one. Every number links to the listings page filtered to them. Renders "—"
+ * when the API does not send counts (older builds).
+ */
+function ContributionsCell({ row }: { row: AdminUser }) {
+  const c = listingCountsOf(row);
+  if (!c) {
+    return <span className="text-xs font-medium text-[#0B4650]/40">—</span>;
+  }
+  if (c.total === 0) {
+    return (
+      <span className="text-xs font-medium text-[#0B4650]/45">
+        None added
+      </span>
+    );
+  }
+  const last = formatShortDate(c.lastAddedAt);
+  return (
+    <div className="min-w-[210px] space-y-1.5">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <Link
+          href={addedByListingsHref(row.id)}
+          className="text-sm font-bold text-[#0B4650] hover:underline focus-visible:outline-2 focus-visible:outline-[#0B4650]"
+        >
+          {c.total} added
+        </Link>
+        {last ? (
+          <span
+            className="text-[11px] font-medium text-[#0B4650]/50"
+            title={formatAdminDateTime(c.lastAddedAt) ?? undefined}
+          >
+            Last {last}
+            {c.last30Days > 0 ? ` · ${c.last30Days} in 30 days` : ""}
+          </span>
+        ) : null}
+      </div>
+      <ContributionChips counts={c} userId={row.id} />
+    </div>
+  );
+}
+
 export default function AdminUsersPage() {
+  return (
+    <Suspense
+      fallback={
+        <p className="text-sm font-medium text-[#0B4650]/70">Loading…</p>
+      }
+    >
+      <UsersTable />
+    </Suspense>
+  );
+}
+
+function UsersTable() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  // Filters live in the URL so they survive reloads, back/forward and links.
+  const role = pickValue(searchParams.get("role"), roleFilters);
+  const q = searchParams.get("q")?.trim() ?? "";
+  const contributorsOnly = searchParams.get("contributors") === "1";
+  const sort = pickValue(searchParams.get("sort"), sortOptions);
+
   const [rows, setRows] = useState<AdminUser[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<Record<string, number>>({});
-  const [offset, setOffset] = useState(0);
-  const [role, setRole] = useState("");
-  const [q, setQ] = useState("");
-  const [qDraft, setQDraft] = useState("");
+  // Pagination resets whenever the filter set changes.
+  const filterKey = `${role}|${q}|${contributorsOnly ? 1 : 0}|${sort}`;
+  const [page, setPage] = useState({ key: filterKey, offset: 0 });
+  const offset = page.key === filterKey ? page.offset : 0;
+  const setOffset = (next: number | ((o: number) => number)) =>
+    setPage((p) => {
+      const current = p.key === filterKey ? p.offset : 0;
+      return {
+        key: filterKey,
+        offset: typeof next === "function" ? next(current) : next,
+      };
+    });
+  const [qDraft, setQDraft] = useState(q);
+  const [syncedQ, setSyncedQ] = useState(q);
+  if (syncedQ !== q) {
+    // The URL changed underneath us (back/forward): mirror it.
+    setSyncedQ(q);
+    setQDraft(q);
+  }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -94,6 +195,18 @@ export default function AdminUsersPage() {
   const [editForm, setEditForm] = useState({ name: "", email: "" });
   const [savingEdit, setSavingEdit] = useState(false);
 
+  function updateQuery(patch: Record<string, string | null>) {
+    const next = new URLSearchParams(searchParams.toString());
+    for (const [key, value] of Object.entries(patch)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    const qs = next.toString();
+    router.replace(qs ? `/admin/users?${qs}` : "/admin/users", {
+      scroll: false,
+    });
+  }
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -102,7 +215,9 @@ export default function AdminUsersPage() {
       const [res, all, admins, staff, users] = await Promise.all([
         adminListUsers(token, {
           ...(role ? { role } : {}),
-          ...(q.trim() ? { q: q.trim() } : {}),
+          ...(q ? { q } : {}),
+          ...(contributorsOnly ? { contributors: 1 as const } : {}),
+          ...(sort === "added" ? { sort: "added" as const } : {}),
           limit,
           offset,
         }),
@@ -124,7 +239,7 @@ export default function AdminUsersPage() {
     } finally {
       setLoading(false);
     }
-  }, [role, q, offset]);
+  }, [role, q, contributorsOnly, sort, offset]);
 
   useEffect(() => {
     load();
@@ -132,8 +247,7 @@ export default function AdminUsersPage() {
 
   function onSearch(e: React.FormEvent) {
     e.preventDefault();
-    setOffset(0);
-    setQ(qDraft);
+    updateQuery({ q: qDraft.trim() || null });
   }
 
   async function saveRole(id: string, nextRole: AdminUserRole) {
@@ -146,6 +260,46 @@ export default function AdminUsersPage() {
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Update failed");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function toggleAutoApprove(row: AdminUser) {
+    const next = !row.autoApproveSubmissions;
+    setBusyId(row.id);
+    setError(null);
+    setNotice(null);
+    // Optimistic: flip now, roll back if the API refuses.
+    setRows((prev) =>
+      prev.map((r) =>
+        r.id === row.id ? { ...r, autoApproveSubmissions: next } : r,
+      ),
+    );
+    try {
+      const token = await getSupabaseAccessToken();
+      const res = await adminSetUserAutoApprove(token, row.id, next);
+      setRows((prev) =>
+        prev.map((r) => (r.id === row.id ? { ...r, ...res.data } : r)),
+      );
+      setNotice(
+        next
+          ? `Submissions from ${row.email} will now go live without review.`
+          : `Submissions from ${row.email} will now wait for review.`,
+      );
+    } catch (err) {
+      setRows((prev) =>
+        prev.map((r) =>
+          r.id === row.id
+            ? { ...r, autoApproveSubmissions: row.autoApproveSubmissions }
+            : r,
+        ),
+      );
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not update auto-approve setting",
+      );
     } finally {
       setBusyId(null);
     }
@@ -246,6 +400,13 @@ export default function AdminUsersPage() {
     }
   }
 
+  // Older API builds send no per-user counts: hide the controls that depend
+  // on them (unless one is already on, so it can be switched off).
+  const countsMissing =
+    rows.length > 0 && !rows.some((r) => listingCountsOf(r) !== null);
+  const showContributionControls =
+    !countsMissing || contributorsOnly || sort !== "";
+
   const stats = [
     {
       label: "Total users",
@@ -285,7 +446,8 @@ export default function AdminUsersPage() {
           </h1>
           <p className="mt-1 max-w-xl text-sm text-[#0B4650]/65">
             Add staff, set passwords, and manage roles. Staff can only manage
-            listings.
+            listings. Auto-approve lets a staff or admin account&rsquo;s
+            extension submissions skip review.
           </p>
         </div>
         <button
@@ -450,10 +612,7 @@ export default function AdminUsersPage() {
                 key={f.label}
                 type="button"
                 aria-pressed={active}
-                onClick={() => {
-                  setOffset(0);
-                  setRole(f.value);
-                }}
+                onClick={() => updateQuery({ role: f.value || null })}
                 className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
                   active
                     ? "bg-[#0B4650] text-white shadow-sm"
@@ -465,6 +624,41 @@ export default function AdminUsersPage() {
             );
           })}
         </div>
+        {showContributionControls ? (
+          <>
+            <button
+              type="button"
+              aria-pressed={contributorsOnly}
+              title="Only users who added at least one listing"
+              onClick={() =>
+                updateQuery({ contributors: contributorsOnly ? null : "1" })
+              }
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold ring-1 transition-colors ${
+                contributorsOnly
+                  ? "bg-[#0B4650] text-white shadow-sm ring-[#0B4650]"
+                  : "bg-white/80 text-[#0B4650]/70 ring-[#0B4650]/10 hover:bg-white hover:text-[#0B4650]"
+              }`}
+            >
+              <FilePlus2 className="h-3.5 w-3.5" aria-hidden />
+              Contributors only
+            </button>
+            <label className="sr-only" htmlFor="users-sort">
+              Sort users
+            </label>
+            <select
+              id="users-sort"
+              value={sort}
+              onChange={(e) => updateQuery({ sort: e.target.value || null })}
+              className={`${inputClass} cursor-pointer rounded-full py-2`}
+            >
+              {sortOptions.map((o) => (
+                <option key={o.value} value={o.value}>
+                  Sort by: {o.label}
+                </option>
+              ))}
+            </select>
+          </>
+        ) : null}
       </div>
 
       {notice ? (
@@ -488,11 +682,13 @@ export default function AdminUsersPage() {
 
       <div className="overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-[#0B4650]/8">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[620px] text-left text-sm">
+          <table className="w-full min-w-[980px] text-left text-sm">
             <thead>
               <tr className="border-b border-[#0B4650]/8 bg-[#F9F8F6]/70 text-[11px] font-bold uppercase tracking-wider text-[#0B4650]/50">
                 <th className="px-5 py-3.5">User</th>
                 <th className="px-5 py-3.5">Role</th>
+                <th className="px-5 py-3.5">Contributions</th>
+                <th className="px-5 py-3.5">Submissions</th>
                 <th className="px-5 py-3.5">Joined</th>
                 <th className="px-5 py-3.5 text-right">Actions</th>
               </tr>
@@ -501,7 +697,7 @@ export default function AdminUsersPage() {
               {loading
                 ? Array.from({ length: 5 }).map((_, i) => (
                     <tr key={`skeleton-${i}`} className="border-b border-[#0B4650]/5">
-                      <td colSpan={4} className="px-5 py-3">
+                      <td colSpan={6} className="px-5 py-3">
                         <div className="h-9 animate-pulse rounded-xl bg-[#0B4650]/5" />
                       </td>
                     </tr>
@@ -510,13 +706,15 @@ export default function AdminUsersPage() {
 
               {!loading && rows.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="px-5 py-14 text-center">
+                  <td colSpan={6} className="px-5 py-14 text-center">
                     <Users
                       className="mx-auto h-8 w-8 text-[#0B4650]/25"
                       aria-hidden
                     />
                     <p className="mt-3 text-sm font-semibold text-[#0B4650]/70">
-                      No users match these filters.
+                      {contributorsOnly
+                        ? "No users have added listings yet."
+                        : "No users match these filters."}
                     </p>
                   </td>
                 </tr>
@@ -564,6 +762,31 @@ export default function AdminUsersPage() {
                               <option value="staff">Staff</option>
                               <option value="admin">Admin</option>
                             </select>
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <ContributionsCell row={row} />
+                          </td>
+                          <td className="px-5 py-3.5">
+                            {row.role === "staff" || row.role === "admin" ? (
+                              <Switch
+                                checked={Boolean(row.autoApproveSubmissions)}
+                                disabled={busy}
+                                onChange={() => toggleAutoApprove(row)}
+                                label="Auto-approve"
+                                description={
+                                  row.autoApproveSubmissions
+                                    ? "Goes live immediately"
+                                    : "Needs review"
+                                }
+                              />
+                            ) : (
+                              <span
+                                className="text-xs font-medium text-[#0B4650]/40"
+                                title="Only staff and admins can submit events"
+                              >
+                                —
+                              </span>
+                            )}
                           </td>
                           <td className="whitespace-nowrap px-5 py-3.5 text-xs font-medium text-[#0B4650]/60">
                             {formatJoined(row.createdAt)}
@@ -617,7 +840,7 @@ export default function AdminUsersPage() {
 
                         {editFor?.id === row.id ? (
                           <tr className="border-b border-[#0B4650]/5 bg-[#F9F8F6]/70">
-                            <td colSpan={4} className="px-5 py-4">
+                            <td colSpan={6} className="px-5 py-4">
                               <form
                                 onSubmit={onEdit}
                                 className="flex flex-wrap items-center gap-3"
@@ -670,7 +893,7 @@ export default function AdminUsersPage() {
 
                         {passwordFor?.id === row.id ? (
                           <tr className="border-b border-[#0B4650]/5 bg-[#F9F8F6]/70">
-                            <td colSpan={4} className="px-5 py-4">
+                            <td colSpan={6} className="px-5 py-4">
                               <form
                                 onSubmit={onSetPassword}
                                 className="flex flex-wrap items-center gap-3"

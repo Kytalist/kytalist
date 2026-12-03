@@ -18,6 +18,8 @@ import {
   RotateCcw,
   ScrollText,
   Sparkles,
+  Trophy,
+  UserRound,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -28,13 +30,24 @@ import {
   adminListListings,
   adminListSubscribers,
   adminListTestimonials,
+  adminListUsers,
 } from "@/lib/api/adminApi";
 import type {
   AdminListing,
   AdminStats,
+  AdminUser,
   AuditLogRow,
   TestimonialAdmin,
+  UserListingCounts,
 } from "@/lib/api/adminTypes";
+import { ContributionChips } from "@/components/admin/ContributionChips";
+import { personName } from "@/lib/admin/attribution";
+import {
+  addedByListingsHref,
+  listingCountsOf,
+} from "@/lib/admin/contributors";
+import { deriveInitials, deriveLogoStyle } from "@/lib/visual";
+import { getListingStatusMeta } from "@/lib/admin/listingStatus";
 import { ApiError } from "@/lib/api/client";
 import { getSupabaseAccessToken } from "@/lib/supabase/client";
 
@@ -68,7 +81,9 @@ const actionLabels: Record<string, string> = {
   "listing.update": "Listing updated",
   "listing.delete": "Listing deleted",
   "listing.published": "Listing published",
-  "listing.draft": "Listing moved to draft",
+  "listing.draft": "Listing moved to Pending",
+  "listing.send_for_review": "Listing sent for review",
+  "listing.auto_publish": "Listing auto-published",
   "listing.featured": "Featured flag changed",
   "user.create": "User created",
   "user.update": "User updated",
@@ -138,6 +153,233 @@ function Panel({
       </div>
       {children}
     </section>
+  );
+}
+
+type MyCounts = {
+  draft: number;
+  pending_review: number;
+  published: number;
+  rejected: number;
+};
+
+const myEventRows: {
+  status: keyof MyCounts;
+  label: string;
+}[] = [
+  { status: "published", label: "Published" },
+  { status: "pending_review", label: "In review" },
+  { status: "draft", label: "Pending" },
+  { status: "rejected", label: "Rejected" },
+];
+
+/**
+ * Counts of listings the signed-in user added, by status. Loads on its own so
+ * a failure here never blocks the rest of the dashboard.
+ */
+function MyEventsCard() {
+  const [counts, setCounts] = useState<MyCounts | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getSupabaseAccessToken();
+        const totals = await Promise.all(
+          myEventRows.map((row) =>
+            adminListListings(token, {
+              addedBy: "me",
+              status: row.status,
+              limit: 1,
+            }).then((res) => [row.status, res.meta?.total ?? 0] as const),
+          ),
+        );
+        if (!cancelled) {
+          setCounts(Object.fromEntries(totals) as MyCounts);
+        }
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <Panel
+      title="My events"
+      subtitle="Listings you added"
+      icon={UserRound}
+      action={
+        <Link
+          href="/admin/listings?mine=1"
+          className="text-xs font-bold text-[#0B4650]/55 transition-colors hover:text-[#0B4650]"
+        >
+          View all
+        </Link>
+      }
+    >
+      {failed ? (
+        <Empty>Could not load your listings.</Empty>
+      ) : (
+        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-2">
+          {myEventRows.map(({ status, label }) => {
+            const meta = getListingStatusMeta(status);
+            return (
+              <li key={status}>
+                <Link
+                  href={`/admin/listings?mine=1&status=${status}`}
+                  className="group block rounded-2xl bg-[#F9F8F6] p-4 transition-colors hover:bg-[#0B4650]/6"
+                >
+                  <span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[#0B4650]/55">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${meta.dot}`}
+                      aria-hidden
+                    />
+                    {label}
+                  </span>
+                  {counts ? (
+                    <span className="mt-2 block font-display text-xl font-bold text-[#0B4650]">
+                      {counts[status]}
+                    </span>
+                  ) : (
+                    <span className="mt-2 block h-7 w-10 animate-pulse rounded-lg bg-[#0B4650]/8" />
+                  )}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+type Contributor = { user: AdminUser; counts: UserListingCounts };
+
+/**
+ * Top 5 users by listings added, each linking to their filtered list. Loads
+ * on its own; an API without per-user counts shows a note instead of numbers.
+ */
+function TopContributorsCard() {
+  const [rows, setRows] = useState<Contributor[] | null>(null);
+  const [state, setState] = useState<"ok" | "failed" | "unsupported">("ok");
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getSupabaseAccessToken();
+        const res = await adminListUsers(token, {
+          contributors: 1,
+          sort: "added",
+          limit: 5,
+        });
+        if (cancelled) return;
+        const withCounts = res.data.flatMap((user) => {
+          const counts = listingCountsOf(user);
+          return counts ? [{ user, counts }] : [];
+        });
+        if (res.data.length > 0 && withCounts.length === 0) {
+          setState("unsupported");
+          return;
+        }
+        setRows(
+          withCounts
+            .filter((r) => r.counts.total > 0)
+            .sort((a, b) => b.counts.total - a.counts.total)
+            .slice(0, 5),
+        );
+      } catch {
+        if (!cancelled) setState("failed");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <Panel
+      title="Top contributors"
+      subtitle="Most listings added"
+      icon={Trophy}
+      action={
+        <Link
+          href="/admin/users?contributors=1&sort=added"
+          className="text-xs font-bold text-[#0B4650]/55 transition-colors hover:text-[#0B4650]"
+        >
+          View all
+        </Link>
+      }
+    >
+      {state === "failed" ? (
+        <Empty>Could not load contributors.</Empty>
+      ) : state === "unsupported" ? (
+        <Empty>Contribution counts are not available yet.</Empty>
+      ) : rows === null ? (
+        <ul className="space-y-2">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <li
+              key={i}
+              className="h-12 animate-pulse rounded-2xl bg-[#0B4650]/5"
+            />
+          ))}
+        </ul>
+      ) : rows.length === 0 ? (
+        <Empty>No one has added listings yet.</Empty>
+      ) : (
+        <ul className="divide-y divide-[#0B4650]/6">
+          {rows.map(({ user, counts }, i) => {
+            const name = personName(user) ?? "Unknown";
+            const logo = deriveLogoStyle(user.id);
+            return (
+              <li key={user.id} className="py-1.5 first:pt-0 last:pb-0">
+                <Link
+                  href={addedByListingsHref(user.id)}
+                  aria-label={`${name}: ${counts.total} listings added`}
+                  className="-mx-2 flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors hover:bg-[#F9F8F6] focus-visible:outline-2 focus-visible:outline-[#0B4650]"
+                >
+                  <span className="w-4 shrink-0 text-center text-[11px] font-bold text-[#0B4650]/45">
+                    {i + 1}
+                  </span>
+                  <span
+                    aria-hidden
+                    className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-full font-display text-[11px] font-bold sm:flex ${logo.tint} ${logo.text}`}
+                  >
+                    {deriveInitials(name, 2)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className="truncate text-sm font-semibold text-[#0B4650]"
+                      title={user.email}
+                    >
+                      {name}
+                    </p>
+                    <div className="mt-1">
+                      <ContributionChips
+                        counts={counts}
+                        statuses={["published", "pending_review", "rejected"]}
+                      />
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="font-display text-sm font-bold text-[#0B4650]">
+                      {counts.total}
+                    </p>
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#0B4650]/40">
+                      added
+                    </p>
+                  </div>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Panel>
   );
 }
 
@@ -276,6 +518,7 @@ export default function AdminDashboardPage() {
   const stats = data.stats;
   const publishedListings = stats?.listings.byStatus?.published ?? 0;
   const draftListings = stats?.listings.byStatus?.draft ?? 0;
+  const pendingListings = stats?.listings.byStatus?.pending_review ?? 0;
   const adminUsers = stats?.users.byRole?.admin ?? 0;
   const staffUsers = stats?.users.byRole?.staff ?? 0;
   const publishedTestimonials = data.testimonials.filter(
@@ -293,7 +536,9 @@ export default function AdminDashboardPage() {
     {
       label: "Listings",
       value: stats?.listings.total ?? 0,
-      sub: `${publishedListings} published · ${draftListings} drafts`,
+      sub: `${publishedListings} published · ${draftListings} pending${
+        pendingListings > 0 ? ` · ${pendingListings} in review` : ""
+      }`,
       icon: FileText,
       tint: "bg-[#D6ECFB] text-[#1F6FB2]",
     },
@@ -425,6 +670,11 @@ export default function AdminDashboardPage() {
         ))}
       </div>
 
+      <div className="grid gap-6 xl:grid-cols-2">
+        <MyEventsCard />
+        <TopContributorsCard />
+      </div>
+
       <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
         <Panel
           title="Engagement"
@@ -524,6 +774,11 @@ export default function AdminDashboardPage() {
             <ul className="space-y-4">
               {topWithScore.map(({ listing, score }, i) => (
                 <li key={listing.id}>
+                  <Link
+                    href={`/admin/listings/${encodeURIComponent(listing.id)}`}
+                    aria-label={`Edit ${listing.title}`}
+                    className="-mx-2 block rounded-xl px-2 py-1 transition-colors hover:bg-[#F9F8F6] focus-visible:outline-2 focus-visible:outline-[#0B4650]"
+                  >
                   <div className="flex items-center gap-3">
                     <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0B4650]/6 text-[11px] font-bold text-[#0B4650]/70">
                       {i + 1}
@@ -553,6 +808,7 @@ export default function AdminDashboardPage() {
                       }}
                     />
                   </div>
+                  </Link>
                 </li>
               ))}
             </ul>
@@ -578,35 +834,32 @@ export default function AdminDashboardPage() {
           ) : (
             <ul className="divide-y divide-[#0B4650]/6">
               {data.recentListings.map((listing) => {
-                const published = listing.status === "published";
+                const statusMeta = getListingStatusMeta(listing.status);
                 return (
-                  <li
-                    key={listing.id}
-                    className="flex items-center gap-3 py-3 first:pt-0 last:pb-0"
-                  >
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${
-                        published ? "bg-[#0B8A6B]" : "bg-[#B08D1A]"
-                      }`}
-                      aria-hidden
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold text-[#0B4650]">
-                        {listing.title}
-                      </p>
-                      <p className="truncate text-xs text-[#0B4650]/55">
-                        {listing.org} · {listing.category}
-                      </p>
-                    </div>
-                    <span
-                      className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${
-                        published
-                          ? "bg-[#A3E4D7]/45 text-[#0B8A6B]"
-                          : "bg-[#FFF3C9] text-[#B08D1A]"
-                      }`}
+                  <li key={listing.id} className="py-1.5 first:pt-0 last:pb-0">
+                    <Link
+                      href={`/admin/listings/${encodeURIComponent(listing.id)}`}
+                      aria-label={`Edit ${listing.title}`}
+                      className="-mx-2 flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors hover:bg-[#F9F8F6] focus-visible:outline-2 focus-visible:outline-[#0B4650]"
                     >
-                      {listing.status}
-                    </span>
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${statusMeta.dot}`}
+                        aria-hidden
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-[#0B4650]">
+                          {listing.title}
+                        </p>
+                        <p className="truncate text-xs text-[#0B4650]/55">
+                          {listing.org} · {listing.category}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${statusMeta.badge}`}
+                      >
+                        {statusMeta.label}
+                      </span>
+                    </Link>
                   </li>
                 );
               })}

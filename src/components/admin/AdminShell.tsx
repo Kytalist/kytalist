@@ -4,11 +4,17 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { adminGetMe } from "@/lib/api/adminApi";
+import { ApiError } from "@/lib/api/client";
 import {
   getSupabaseBrowser,
   isSupabaseConfigured,
 } from "@/lib/supabase/client";
-import { AdminRoleProvider, type AdminViewerRole } from "./AdminRoleContext";
+import {
+  AdminRoleProvider,
+  AdminViewerProvider,
+  type AdminViewer,
+  type AdminViewerRole,
+} from "./AdminRoleContext";
 import { AdminSidebar } from "./AdminSidebar";
 import { AdminTopBar } from "./AdminTopBar";
 
@@ -86,17 +92,24 @@ export function AdminShell({ children }: { children: ReactNode }) {
 }
 
 const STAFF_HOME = "/admin/listings";
+/** Route prefixes staff may open; everything else redirects to STAFF_HOME. */
+const STAFF_ROUTES = [STAFF_HOME, "/admin/ai-settings"];
 
 function AdminGuard({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [role, setRole] = useState<AdminViewerRole>("admin");
+  const [viewer, setViewer] = useState<AdminViewer | null>(null);
   const [state, setState] = useState<
-    "loading" | "ok" | "unauth" | "forbidden" | "misconfigured"
+    "loading" | "ok" | "unauth" | "forbidden" | "misconfigured" | "error"
   >("loading");
+  // Bumped by "Try again" to re-run the session check.
+  const [checkKey, setCheckKey] = useState(0);
+  const [checkError, setCheckError] = useState<string | null>(null);
 
-  const staffAllowed =
-    pathname === STAFF_HOME || pathname.startsWith(`${STAFF_HOME}/`);
+  const staffAllowed = STAFF_ROUTES.some(
+    (route) => pathname === route || pathname.startsWith(`${route}/`),
+  );
   const staffRedirect = state === "ok" && role === "staff" && !staffAllowed;
 
   useEffect(() => {
@@ -129,6 +142,13 @@ function AdminGuard({ children }: { children: ReactNode }) {
         }
         if (!cancelled) {
           setRole(me.data.role);
+          setViewer({
+            id: me.data.id,
+            email: me.data.email,
+            name: me.data.name ?? null,
+            role: me.data.role,
+            autoApproveSubmissions: Boolean(me.data.autoApproveSubmissions),
+          });
           setState("ok");
         }
       } catch (e) {
@@ -140,20 +160,55 @@ function AdminGuard({ children }: { children: ReactNode }) {
             setState("misconfigured");
             return;
           }
-          setState("unauth");
-          router.replace("/admin/login");
+          // Only a real "not signed in" answer means the session is gone. A rate
+          // limit (429), a server error or the API restarting must not look like a
+          // sign-out: show an error with Try again and keep the session.
+          if (e instanceof ApiError && e.status === 401) {
+            setState("unauth");
+            router.replace("/admin/login");
+            return;
+          }
+          setCheckError(
+            e instanceof ApiError && e.status === 429
+              ? "Too many requests right now. Wait a few seconds and try again."
+              : "Couldn't reach the Kytalist API. Check that it's running, then try again.",
+          );
+          setState("error");
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, [router, checkKey]);
 
   if (state === "loading" || staffRedirect) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F9F8F6]">
         <p className="text-sm font-medium text-[#0B4650]/70">Loading…</p>
+      </div>
+    );
+  }
+
+  if (state === "error") {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#F9F8F6] px-4">
+        <h1 className="font-display text-xl font-bold text-[#0B4650]">
+          Couldn&rsquo;t load the admin panel
+        </h1>
+        <p className="max-w-md text-center text-sm text-[#0B4650]/70">
+          {checkError} You&rsquo;re still signed in.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setState("loading");
+            setCheckKey((k) => k + 1);
+          }}
+          className="rounded-full bg-[#0B4650] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#062E35]"
+        >
+          Try again
+        </button>
       </div>
     );
   }
@@ -204,5 +259,9 @@ function AdminGuard({ children }: { children: ReactNode }) {
     );
   }
 
-  return <AdminRoleProvider value={role}>{children}</AdminRoleProvider>;
+  return (
+    <AdminRoleProvider value={role}>
+      <AdminViewerProvider value={viewer}>{children}</AdminViewerProvider>
+    </AdminRoleProvider>
+  );
 }

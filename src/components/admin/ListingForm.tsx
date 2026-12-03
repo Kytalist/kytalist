@@ -4,10 +4,22 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useAdminRole,
+  useAdminViewer,
+} from "@/components/admin/AdminRoleContext";
+import {
+  ListingAttribution,
+  type ListingAttributionData,
+} from "@/components/admin/ListingAttribution";
 import { ListingPreview } from "@/components/admin/ListingPreview";
+import { SubmissionReviewBanner } from "@/components/admin/SubmissionReviewBanner";
 import { Markdown } from "@/components/Markdown";
 import { Switch } from "@/components/admin/Switch";
+import { notifyReviewCountChanged } from "@/components/admin/usePendingReviewCount";
+import { getListingStatusMeta } from "@/lib/admin/listingStatus";
 import {
+  AdminApiError,
   adminCreateListing,
   adminDeleteListing,
   adminFormatListingDescription,
@@ -15,12 +27,14 @@ import {
   adminGetListing,
   adminPublishListing,
   adminRequestListingImageUpload,
+  adminSendListingForReview,
   adminUnpublishListing,
   adminUpdateListing,
   uploadToSignedUrl,
 } from "@/lib/api/adminApi";
 import type {
   AdminListing,
+  AdminListingStatus,
   AiQuotaResult,
   FormatDescriptionRequest,
   FormatDescriptionResult,
@@ -35,6 +49,30 @@ import type {
 import { getSupabaseAccessToken } from "@/lib/supabase/client";
 
 const REGIONS = ["Bangladesh", "International"] as const;
+
+/** API field names (422 INCOMPLETE_LISTING details) → form labels. */
+const REVIEW_FIELD_LABELS: Record<string, string> = {
+  title: "Title",
+  org: "Organisation",
+  location: "Location",
+  region: "Region",
+  category: "Category",
+  description: "Description",
+  image: "Cover image",
+};
+
+function missingFieldsFrom(details: unknown): string[] {
+  const list = Array.isArray(details)
+    ? details
+    : details && typeof details === "object" && "missing" in details
+      ? (details as { missing: unknown }).missing
+      : [];
+  return Array.isArray(list)
+    ? list
+        .filter((f): f is string => typeof f === "string")
+        .map((f) => REVIEW_FIELD_LABELS[f] ?? f)
+    : [];
+}
 
 const COSTS = ["Free", "Paid", "Stipend"] as const;
 const GRADES = [
@@ -137,6 +175,11 @@ export function ListingForm({ listingId }: Props) {
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  /** Fields the API says must be filled before sending for review. */
+  const [missingFields, setMissingFields] = useState<string[]>([]);
+  /** A new listing that has been created (e.g. by a failed send-for-review). */
+  const [created, setCreated] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [failedImageSrc, setFailedImageSrc] = useState<string | null>(null);
 
@@ -184,7 +227,52 @@ export function ListingForm({ listingId }: Props) {
   const [grades, setGrades] = useState<string[]>([]);
   const [featured, setFeatured] = useState(false);
   const [international, setInternational] = useState(false);
-  const [status, setStatus] = useState<"draft" | "published">("draft");
+  const [status, setStatus] = useState<AdminListingStatus>("draft");
+  /** Status as last read from the API; edits only send `status` if changed. */
+  const [loadedStatus, setLoadedStatus] = useState<AdminListingStatus | null>(
+    null,
+  );
+  const [submission, setSubmission] = useState<{
+    sourceUrl: string | null;
+    submittedAt: string | null;
+    reviewNote: string | null;
+  }>({ sourceUrl: null, submittedAt: null, reviewNote: null });
+  const [attribution, setAttribution] =
+    useState<ListingAttributionData | null>(null);
+  const viewerRole = useAdminRole();
+  const viewer = useAdminViewer();
+  const isAdmin = viewerRole === "admin";
+  const autoApprove = Boolean(viewer?.autoApproveSubmissions);
+  const inReview =
+    loadedStatus === "pending_review" || loadedStatus === "rejected";
+  // Pending (draft) and rejected listings move forward via "Send for review".
+  const canSendForReview = isNew
+    ? status === "draft"
+    : loadedStatus === "draft" || loadedStatus === "rejected";
+  // Staff may edit anything that is not live; published is admin-only.
+  const staffLocked = !isAdmin && loadedStatus === "published";
+
+  /** Mirrors server-owned fields (status, review, attribution) into state. */
+  function applyServerListing(L: AdminListing) {
+    setStatus(L.status);
+    setLoadedStatus(L.status);
+    setSubmission({
+      sourceUrl: L.sourceUrl ?? null,
+      submittedAt: L.submittedAt ?? null,
+      reviewNote: L.reviewNote ?? null,
+    });
+    setAttribution({
+      status: L.status,
+      createdAt: L.createdAt,
+      addedBy: L.addedBy ?? null,
+      addedAt: L.addedAt ?? null,
+      reviewedBy: L.reviewedBy ?? null,
+      reviewedAt: L.reviewedAt ?? null,
+      submittedAt: L.submittedAt ?? null,
+      sentForReviewBy: L.sentForReviewBy ?? null,
+      sentForReviewAt: L.sentForReviewAt ?? null,
+    });
+  }
 
   const previewItem = useMemo<Listing>(() => {
     return {
@@ -434,7 +522,7 @@ export function ListingForm({ listingId }: Props) {
         setGrades(L.grades ?? []);
         setFeatured(Boolean(L.featured));
         setInternational(Boolean(L.international));
-        setStatus(L.status);
+        applyServerListing(L);
       } catch (e) {
         if (!cancelled)
           setError(e instanceof ApiError ? e.message : "Failed to load");
@@ -536,15 +624,18 @@ export function ListingForm({ listingId }: Props) {
       grades,
       featured,
       international,
-      status,
+      // Only send status when it was deliberately changed, so saving edits
+      // never overwrites a status set elsewhere (e.g. by review).
+      ...(isNew || status !== loadedStatus ? { status } : {}),
     };
   }
 
   /** Persists the current form state. Shared by Save, Publish and Unpublish. */
   async function persistForm(token: string | null): Promise<void> {
     const payload = buildPayload();
-    if (isNew) {
+    if (isNew && !created) {
       await adminCreateListing(token, { id, ...payload });
+      setCreated(true);
     } else {
       await adminUpdateListing(token, id, payload);
     }
@@ -591,7 +682,7 @@ export function ListingForm({ listingId }: Props) {
       await persistForm(token);
       await adminPublishListing(token, id);
       const res = await adminGetListing(token, id);
-      setStatus(res.data.status);
+      applyServerListing(res.data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Publish failed");
     } finally {
@@ -607,9 +698,45 @@ export function ListingForm({ listingId }: Props) {
       await persistForm(token);
       await adminUnpublishListing(token, id);
       const res = await adminGetListing(token, id);
-      setStatus(res.data.status);
+      applyServerListing(res.data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Unpublish failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  /** Saves edits, then Pending/Rejected → In review (or live if auto-approved). */
+  async function onSendForReview() {
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    setMissingFields([]);
+    try {
+      const token = await getToken();
+      await persistForm(token);
+      const res = await adminSendListingForReview(token, id);
+      notifyReviewCountChanged();
+      if (isNew) {
+        router.replace(`/admin/listings/${encodeURIComponent(id)}`);
+        return;
+      }
+      applyServerListing(res.data);
+      setNotice(
+        res.data.status === "published"
+          ? "Published. This listing is now live."
+          : "Sent for review. An admin will approve or reject it.",
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "INCOMPLETE_LISTING") {
+        const missing =
+          err instanceof AdminApiError ? missingFieldsFrom(err.details) : [];
+        setMissingFields(missing.length > 0 ? missing : ["Required fields"]);
+      } else {
+        setError(
+          err instanceof ApiError ? err.message : "Send for review failed",
+        );
+      }
     } finally {
       setSaving(false);
     }
@@ -706,6 +833,35 @@ export function ListingForm({ listingId }: Props) {
           {error}
         </div>
       ) : null}
+      {notice ? (
+        <div
+          className="rounded-2xl border border-[#0B8A6B]/25 bg-[#A3E4D7]/30 px-4 py-3 text-sm font-semibold text-[#0B4650]"
+          role="status"
+        >
+          {notice}
+        </div>
+      ) : null}
+
+      {!isNew && attribution ? <ListingAttribution item={attribution} /> : null}
+
+      {!isNew &&
+      (inReview || submission.sourceUrl || submission.reviewNote) ? (
+        <SubmissionReviewBanner
+          listingId={id}
+          status={loadedStatus ?? status}
+          sourceUrl={submission.sourceUrl}
+          submittedAt={submission.submittedAt}
+          reviewNote={submission.reviewNote}
+          canReview={viewerRole === "admin"}
+          disabled={saving}
+          onBeforeApprove={async () => {
+            // Save pending edits first so they go live with the approval.
+            const token = await getToken();
+            await persistForm(token);
+          }}
+          onReviewed={(item) => applyServerListing(item)}
+        />
+      ) : null}
 
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:items-start">
         <div className="order-2 space-y-8 lg:order-1">
@@ -720,7 +876,7 @@ export function ListingForm({ listingId }: Props) {
                   value={id}
                   maxLength={200}
                   onChange={(e) => isNew && setId(e.target.value)}
-                  readOnly={!isNew}
+                  readOnly={!isNew || created}
                   className="rounded-xl border border-[#0B4650]/15 bg-white/80 px-4 py-2.5 text-sm font-medium outline-none focus:border-[#0B4650]/30"
                 />
               </label>
@@ -731,10 +887,33 @@ export function ListingForm({ listingId }: Props) {
                   onChange={(e) =>
                     setStatus(e.target.value as AdminListing["status"])
                   }
-                  className="rounded-xl border border-[#0B4650]/15 bg-white/80 px-4 py-2.5 text-sm font-medium outline-none focus:border-[#0B4650]/30"
+                  // Only admins set status directly; staff use "Send for review".
+                  disabled={!isAdmin}
+                  title={
+                    !isAdmin
+                      ? "Use “Send for review” to move this listing forward"
+                      : undefined
+                  }
+                  className="rounded-xl border border-[#0B4650]/15 bg-white/80 px-4 py-2.5 text-sm font-medium outline-none focus:border-[#0B4650]/30 disabled:opacity-60"
                 >
-                  <option value="draft">draft</option>
-                  <option value="published">published</option>
+                  <option value="draft">
+                    {getListingStatusMeta("draft").label}
+                  </option>
+                  {isAdmin || loadedStatus === "published" ? (
+                    <option value="published">
+                      {getListingStatusMeta("published").label}
+                    </option>
+                  ) : null}
+                  {loadedStatus === "pending_review" ? (
+                    <option value="pending_review">
+                      {getListingStatusMeta("pending_review").label}
+                    </option>
+                  ) : null}
+                  {loadedStatus === "rejected" ? (
+                    <option value="rejected">
+                      {getListingStatusMeta("rejected").label}
+                    </option>
+                  ) : null}
                 </select>
               </label>
             </div>
@@ -1359,16 +1538,74 @@ export function ListingForm({ listingId }: Props) {
             </div>
           </div>
 
+          {missingFields.length > 0 ? (
+            <div
+              role="alert"
+              className="rounded-2xl border border-[#B4532A]/30 bg-[#FFE4C4]/40 px-4 py-3 text-sm text-[#8C3F24]"
+            >
+              <p className="font-semibold">
+                {isNew && created
+                  ? "Saved as Pending, but it can’t be sent for review yet."
+                  : "This listing can’t be sent for review yet."}{" "}
+                Fill in:
+              </p>
+              <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                {missingFields.map((f) => (
+                  <li
+                    key={f}
+                    className="rounded-full bg-white/80 px-2.5 py-1 text-xs font-bold ring-1 ring-[#B4532A]/20"
+                  >
+                    {f}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {staffLocked ? (
+            <p className="text-sm font-medium text-[#0B4650]/60">
+              This listing is live. Only an admin can edit published listings.
+            </p>
+          ) : null}
+
           <div className="flex flex-wrap items-center gap-3">
+            {canSendForReview ? (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={onSendForReview}
+                className="rounded-full bg-[#0B4650] px-6 py-3 text-sm font-semibold text-white hover:bg-[#062E35] disabled:opacity-60"
+              >
+                {saving
+                  ? autoApprove
+                    ? "Publishing…"
+                    : "Sending…"
+                  : autoApprove
+                    ? "Publish"
+                    : "Send for review"}
+              </button>
+            ) : null}
             <button
               type="submit"
-              disabled={saving}
-              className="rounded-full bg-[#0B4650] px-6 py-3 text-sm font-semibold text-white hover:bg-[#062E35] disabled:opacity-60"
+              disabled={saving || staffLocked}
+              className={
+                canSendForReview
+                  ? "rounded-full border border-[#0B4650]/20 bg-white/80 px-5 py-2.5 text-sm font-semibold text-[#0B4650] hover:bg-white disabled:opacity-60"
+                  : "rounded-full bg-[#0B4650] px-6 py-3 text-sm font-semibold text-white hover:bg-[#062E35] disabled:opacity-60"
+              }
             >
-              {saving ? "Saving…" : "Save"}
+              {saving
+                ? "Saving…"
+                : canSendForReview && loadedStatus !== "rejected"
+                  ? "Save as Pending"
+                  : "Save"}
             </button>
             {!isNew ? (
               <>
+                {/* Staff never publish directly; auto-approved users already
+                    get "Publish" from the send-for-review button. */}
+                {isAdmin && !inReview && !(canSendForReview && autoApprove) ? (
+                <>
                 <button
                   type="button"
                   disabled={saving}
@@ -1383,8 +1620,10 @@ export function ListingForm({ listingId }: Props) {
                   onClick={onUnpublish}
                   className="rounded-full border border-[#0B4650]/20 bg-white/80 px-5 py-2.5 text-sm font-semibold text-[#0B4650] hover:bg-white disabled:opacity-60"
                 >
-                  Unpublish (draft)
+                  Unpublish (to Pending)
                 </button>
+                </>
+                ) : null}
                 <button
                   type="button"
                   disabled={saving}

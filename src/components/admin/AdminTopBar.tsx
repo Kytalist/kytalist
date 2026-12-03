@@ -51,7 +51,9 @@ export function AdminTopBar({
   }, []);
 
   async function signOut() {
-    await getSupabaseBrowser().auth.signOut();
+    // "local" ends only this browser's session. The default ("global") revokes the
+    // account's sessions everywhere: other windows, other browsers and the extension.
+    await getSupabaseBrowser().auth.signOut({ scope: "local" });
     router.push("/admin/login");
     router.refresh();
   }

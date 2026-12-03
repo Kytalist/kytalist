@@ -38,6 +38,14 @@ export const FALLBACK_VIEWER_COUNTRY = "BD";
 /** Cookie holding the visitor's chosen/detected country. */
 export const COUNTRY_COOKIE = "ky_country";
 
+/**
+ * Set to "1" when the visitor picked a country themselves (header picker or
+ * `?viewerCountry=`). Only then does `ky_country` beat geo detection; a
+ * merely *detected* cookie is re-checked against geo on every request, so a
+ * wrong early detection (or a VPN session) doesn't stick for a year.
+ */
+export const COUNTRY_CHOICE_COOKIE = "ky_country_set";
+
 /** Cookie lifetime: one year, in seconds. */
 export const COUNTRY_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 
@@ -143,4 +151,20 @@ export function locationBadge(
     kind: "international",
     label: `International · ${flag ? `${flag} ` : ""}${name}`,
   };
+}
+
+/**
+ * The visitor's physical country from request geo headers, or null.
+ *
+ * The site sits behind Cloudflare, so Vercel only sees Cloudflare's edge IP
+ * and `x-vercel-ip-country` reports the *edge* location (e.g. NL for a
+ * visitor in Türkiye routed via Amsterdam). Cloudflare's `cf-ipcountry`
+ * carries the real visitor country, so it wins; Vercel's header is the
+ * fallback for traffic that reaches Vercel directly. "XX"/"T1" → null.
+ */
+export function geoCountryFromHeaders(headers: Headers): string | null {
+  return (
+    normalizeCountryCode(headers.get("cf-ipcountry")) ??
+    normalizeCountryCode(headers.get("x-vercel-ip-country"))
+  );
 }

@@ -10,14 +10,21 @@ import {
   type RawSearchParams,
 } from "@/lib/api/searchParams";
 import { mergeListingFilterOptions } from "@/lib/data";
+import { getViewerCountry } from "@/lib/viewerCountry";
 
 
 type Props = { searchParams: Promise<RawSearchParams> };
 
 export default async function AcademicPage({ searchParams }: Props) {
-  const raw = await searchParams;
+  const [raw, viewerCountry] = await Promise.all([
+    searchParams,
+    getViewerCountry(),
+  ]);
   const filters = parseListingsFilters(raw);
-  const params = filtersToListParams(filters, "academic", { limit: 200 });
+  const params = filtersToListParams(filters, "academic", {
+    limit: 200,
+    viewerCountry,
+  });
   const [result, metaResult] = await Promise.all([
     safeFetch(() => getListings(params), "academic"),
     safeFetch(() => getMeta(), "meta"),
@@ -36,7 +43,7 @@ export default async function AcademicPage({ searchParams }: Props) {
         <PageHero
           eyebrow="Academic"
           title="Olympiads, research, competitions & more — all in one place."
-          description="Find academic programs across every discipline. Filter by type, region, grade, and cost to discover the ones worth your time."
+          description="Find academic programs across every discipline. Filter by type, location, grade, and cost to discover the ones worth your time."
         />
         <ExtracurricularsExplorer
           key={`academic:${JSON.stringify(filters)}`}
@@ -46,6 +53,7 @@ export default async function AcademicPage({ searchParams }: Props) {
           hrefBase="/academic"
           category="academic"
           filterOptions={filterOptions}
+          viewerCountry={viewerCountry}
           loadFailed={!result.ok}
         />
       </main>

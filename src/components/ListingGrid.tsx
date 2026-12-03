@@ -2,7 +2,20 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import {
+  LOCATION_ALL,
+  LOCATION_INTERNATIONAL,
+  LOCATION_LOCAL,
+  applyLocation,
+  countryLabel,
+  locationCountryOptions,
+  locationValueOf,
+} from "@/components/ExtracurricularsExplorer";
 import { OpportunityCard } from "@/components/OpportunityCard";
+import {
+  filtersToQuery,
+  type ListingsFilters,
+} from "@/lib/api/searchParams";
 import type { Listing } from "@/lib/api/types";
 import {
   defaultListingFilterOptions,
@@ -12,8 +25,11 @@ import {
 type Props = {
   items: Listing[];
   hrefBase: string;
-  initialRegion: string;
+  initialFilters: ListingsFilters;
+  /** Visitor's ISO-2 country, used for the "Near me" chip. */
+  viewerCountry: string;
   filterOptions?: ListingFilterOptions;
+  /** Show the location chips (All / Near me / International / countries). */
   showRegionFilter?: boolean;
   loadFailed?: boolean;
 };
@@ -21,48 +37,86 @@ type Props = {
 export function ListingGrid({
   items,
   hrefBase,
-  initialRegion,
+  initialFilters,
+  viewerCountry,
   filterOptions = defaultListingFilterOptions,
   showRegionFilter = true,
   loadFailed = false,
 }: Props) {
   const router = useRouter();
-  const [region, setRegion] = useState<string>(initialRegion);
+  const [location, setLocation] = useState<string>(() =>
+    locationValueOf(initialFilters),
+  );
   const [isPending, startTransition] = useTransition();
 
-  const onPickRegion = (r: string) => {
-    setRegion(r);
-    const qs = new URLSearchParams();
-    if (r !== "All regions") qs.set("region", r);
-    const url = qs.toString() ? `${hrefBase}?${qs.toString()}` : hrefBase;
+  const onPickLocation = (value: string) => {
+    setLocation(value);
+    const qs = new URLSearchParams(
+      filtersToQuery(applyLocation(initialFilters, value)),
+    ).toString();
+    const url = qs ? `${hrefBase}?${qs}` : hrefBase;
     startTransition(() => {
       router.replace(url, { scroll: false });
     });
   };
-  const regionOptions = includeStringOption(
-    filterOptions.regions,
-    region,
-    "All regions",
+
+  const countries = locationCountryOptions(
+    filterOptions.countries,
+    initialFilters.country,
   );
+  const locationOptions: { value: string; label: string }[] = [
+    { value: LOCATION_ALL, label: "All locations" },
+    { value: LOCATION_LOCAL, label: `Near me · ${countryLabel(viewerCountry)}` },
+    { value: LOCATION_INTERNATIONAL, label: "International" },
+    ...countries.map((code) => ({
+      value: locationValueOf({ ...initialFilters, country: code }),
+      label: countryLabel(code),
+    })),
+  ];
+
+  // An old `?region=` link still filters results; show it as its own
+  // pressed chip (with a clear action) instead of highlighting "All locations".
+  const legacyRegion =
+    location === LOCATION_ALL &&
+    initialFilters.region &&
+    initialFilters.region !== "All regions"
+      ? initialFilters.region
+      : null;
 
   return (
     <div className="space-y-8">
       {showRegionFilter ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {regionOptions.map((r) => (
+        <div
+          role="group"
+          aria-label="Filter by location"
+          className="flex flex-wrap items-center gap-2"
+        >
+          {locationOptions.map((option) => (
             <button
-              key={r}
+              key={option.value}
               type="button"
-              onClick={() => onPickRegion(r)}
+              aria-pressed={!legacyRegion && location === option.value}
+              onClick={() => onPickLocation(option.value)}
               className={`rounded-full px-4 py-2 text-sm font-semibold transition-all ${
-                region === r
+                !legacyRegion && location === option.value
                   ? "bg-[#0B4650] text-white shadow-sm"
                   : "bg-white/70 text-[#0B4650]/70 hover:bg-white hover:text-[#0B4650]"
               } `}
             >
-              {r}
+              {option.label}
             </button>
           ))}
+          {legacyRegion ? (
+            <button
+              type="button"
+              aria-pressed
+              onClick={() => onPickLocation(LOCATION_ALL)}
+              aria-label={`Clear region filter ${legacyRegion}`}
+              className="rounded-full bg-[#0B4650] px-4 py-2 text-sm font-semibold text-white shadow-sm"
+            >
+              Region: {legacyRegion} ✕
+            </button>
+          ) : null}
           {isPending ? (
             <span className="ml-1 text-xs font-medium text-[#0B4650]/40">
               Updating…
@@ -78,8 +132,8 @@ export function ListingGrid({
         </p>
       ) : items.length === 0 ? (
         <p className="text-center text-[#0B4650]/60">
-          No listings in this region yet. Try &ldquo;All regions&rdquo; or
-          another area.
+          No listings in this location yet. Try &ldquo;All locations&rdquo; or
+          another country.
         </p>
       ) : (
         <div className="grid gap-8 sm:grid-cols-2 xl:grid-cols-3">
@@ -92,13 +146,4 @@ export function ListingGrid({
       )}
     </div>
   );
-}
-
-function includeStringOption(
-  options: readonly string[],
-  value: string,
-  sentinel: string,
-): readonly string[] {
-  if (value === sentinel || options.includes(value)) return options;
-  return [...options, value];
 }

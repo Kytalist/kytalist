@@ -13,9 +13,11 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { ExtracurricularCard } from "@/components/ExtracurricularCard";
 import {
   countActiveFilters,
+  emptyListingsFilters,
   filtersToQuery,
   type ListingsFilters,
 } from "@/lib/api/searchParams";
+import { countryFlag, countryName } from "@/lib/countries";
 import type {
   CostOption,
   ExtracurricularType,
@@ -39,6 +41,8 @@ type Props = {
   /** Which catalog section this explorer is rendering. */
   category?: ListingCategory | "all";
   filterOptions?: ListingFilterOptions;
+  /** Visitor's ISO-2 country: labels "Near me" and drives card chips. */
+  viewerCountry: string;
   loadFailed?: boolean;
 };
 
@@ -63,6 +67,7 @@ export function ExtracurricularsExplorer({
   hrefBase,
   category = "all",
   filterOptions = defaultListingFilterOptions,
+  viewerCountry,
   loadFailed = false,
 }: Props) {
   const router = useRouter();
@@ -87,7 +92,7 @@ export function ExtracurricularsExplorer({
   };
 
   // Switching section changes routes; types are category-specific, so they are
-  // dropped while search, region, cost, grade, sort, and past are carried over.
+  // dropped while search, location, cost, grade, sort, and past are carried over.
   const onPickCategory = (value: string) => {
     const target = listingCategoryOptions.find((option) => option.value === value);
     if (!target || target.value === category) return;
@@ -115,10 +120,10 @@ export function ExtracurricularsExplorer({
   }, [queryDraft]);
 
   const activeFilterCount = countActiveFilters(filters);
-  const regionOptions = includeStringOption(
-    filterOptions.regions,
-    filters.region,
-    "All regions",
+  const locationValue = locationValueOf(filters);
+  const countryOptions = locationCountryOptions(
+    filterOptions.countries,
+    filters.country,
   );
   // Types are category-specific, so the Type filter follows the section the
   // visitor is browsing. The catch-all catalog keeps the curated "live" subset
@@ -144,15 +149,7 @@ export function ExtracurricularsExplorer({
     : sortOptions;
 
   const clearAll = () => {
-    const cleared: ListingsFilters = {
-      type: [],
-      cost: [],
-      grade: [],
-      region: "All regions",
-      q: "",
-      sort: filters.sort,
-      past: false,
-    };
+    const cleared = emptyListingsFilters(filters.sort);
     setQueryDraft("");
     pushFilters(cleared);
   };
@@ -179,11 +176,12 @@ export function ExtracurricularsExplorer({
       onClear: () => pushFilters({ ...filters, grade: [] }),
     });
   }
-  if (filters.region !== "All regions") {
+  const locationLabel = locationFilterLabel(filters, viewerCountry);
+  if (locationLabel) {
     activeFilters.push({
-      key: "region",
-      label: filters.region,
-      onClear: () => pushFilters({ ...filters, region: "All regions" }),
+      key: "location",
+      label: locationLabel,
+      onClear: () => pushFilters(applyLocation(filters, LOCATION_ALL)),
     });
   }
   if (filters.q.trim()) {
@@ -278,15 +276,14 @@ export function ExtracurricularsExplorer({
               </SelectControl>
 
               <SelectControl
-                label="Region"
-                value={filters.region}
-                onChange={(value) => pushFilters({ ...filters, region: value })}
+                label="Location"
+                value={locationValue}
+                onChange={(value) => pushFilters(applyLocation(filters, value))}
               >
-                {regionOptions.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
+                <LocationOptions
+                  viewerCountry={viewerCountry}
+                  countries={countryOptions}
+                />
               </SelectControl>
 
               <SelectControl
@@ -474,7 +471,7 @@ export function ExtracurricularsExplorer({
               No matches just yet
             </h3>
             <p className="mx-auto max-w-sm text-sm font-semibold leading-relaxed text-[#0B4650]/75">
-              Try broadening your grade, region, or cost filters — or clear them
+              Try broadening your grade, location, or cost filters — or clear them
               all to see the full list.
             </p>
             <button
@@ -492,13 +489,114 @@ export function ExtracurricularsExplorer({
           <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
             {items.map((item) => (
               <div key={item.id} id={item.id} className="h-full min-w-0 scroll-mt-36">
-                <ExtracurricularCard item={item} />
+                <ExtracurricularCard item={item} viewerCountry={viewerCountry} />
               </div>
             ))}
           </div>
         </>
       )}
     </div>
+  );
+}
+
+/* ── Location filter ─────────────────────────────────────────────────────
+ * One select drives two URL params: `scope` (Near me / International) and
+ * `country` (a specific ISO-2 code). Option values encode which one is set.
+ */
+
+export const LOCATION_ALL = "all";
+export const LOCATION_LOCAL = "scope:local";
+export const LOCATION_INTERNATIONAL = "scope:international";
+const COUNTRY_PREFIX = "country:";
+
+/** Select value for the current filters. */
+export function locationValueOf(filters: ListingsFilters): string {
+  if (filters.country) return `${COUNTRY_PREFIX}${filters.country}`;
+  if (filters.scope === "local") return LOCATION_LOCAL;
+  if (filters.scope === "international") return LOCATION_INTERNATIONAL;
+  return LOCATION_ALL;
+}
+
+/**
+ * Applies a location select value. Picking any location also drops the
+ * legacy `region` param so old links cannot combine with the new filter.
+ */
+export function applyLocation(
+  filters: ListingsFilters,
+  value: string,
+): ListingsFilters {
+  const base: ListingsFilters = {
+    ...filters,
+    region: "All regions",
+    scope: "all",
+    country: undefined,
+  };
+  if (value === LOCATION_LOCAL) return { ...base, scope: "local" };
+  if (value === LOCATION_INTERNATIONAL) {
+    return { ...base, scope: "international" };
+  }
+  if (value.startsWith(COUNTRY_PREFIX)) {
+    return { ...base, country: value.slice(COUNTRY_PREFIX.length) };
+  }
+  return base;
+}
+
+/** "<flag> <name>" for a country code. */
+export function countryLabel(code: string): string {
+  return `${countryFlag(code)} ${countryName(code)}`.trim();
+}
+
+/** Short label for the active-filter chip, or null when nothing is set. */
+export function locationFilterLabel(
+  filters: ListingsFilters,
+  viewerCountry: string,
+): string | null {
+  if (filters.country) return countryLabel(filters.country);
+  if (filters.scope === "local") return `Near me · ${countryLabel(viewerCountry)}`;
+  if (filters.scope === "international") return "International";
+  // Legacy `?region=` links still filter; show them so they can be cleared.
+  if (filters.region && filters.region !== "All regions") return filters.region;
+  return null;
+}
+
+/** Countries for the select, keeping a URL-selected one that has no listings. */
+export function locationCountryOptions(
+  countries: readonly string[] | undefined,
+  selected: string | undefined,
+): readonly string[] {
+  const list = countries ?? [];
+  if (!selected || list.includes(selected)) return list;
+  return [...list, selected];
+}
+
+/** `<option>`s for the location select (shared with ListingGrid). */
+export function LocationOptions({
+  viewerCountry,
+  countries,
+}: {
+  viewerCountry: string;
+  countries: readonly string[];
+}) {
+  return (
+    <>
+      <option value={LOCATION_ALL}>All locations</option>
+      <option value={LOCATION_LOCAL}>
+        Near me ({countryLabel(viewerCountry)})
+      </option>
+      <option value={LOCATION_INTERNATIONAL}>International</option>
+      {countries.length > 0 ? (
+        <>
+          <option disabled value="__divider">
+            ──────────
+          </option>
+          {countries.map((code) => (
+            <option key={code} value={`${COUNTRY_PREFIX}${code}`}>
+              {countryLabel(code)}
+            </option>
+          ))}
+        </>
+      ) : null}
+    </>
   );
 }
 

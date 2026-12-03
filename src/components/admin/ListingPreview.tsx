@@ -9,6 +9,11 @@ type Props = {
   item: Listing;
   status: AdminListing["status"];
   featured: boolean;
+  /**
+   * Country the card is previewed from. Defaults to Bangladesh so a BD event
+   * shows as local and anything else shows its International / Online chip.
+   */
+  viewerCountry?: string;
 };
 
 const statusTint: Record<AdminListing["status"], string> = {
@@ -18,7 +23,12 @@ const statusTint: Record<AdminListing["status"], string> = {
   rejected: "bg-[#FFE4C4]/70 text-[#8C3F24]",
 };
 
-export function ListingPreview({ item, status, featured }: Props) {
+export function ListingPreview({
+  item,
+  status,
+  featured,
+  viewerCountry = "BD",
+}: Props) {
   const eventHref = item.eventUrl?.trim();
   const showDetail = Boolean(item.descriptionEnabled);
   const actionCaption = showDetail
@@ -47,7 +57,7 @@ export function ListingPreview({ item, status, featured }: Props) {
         </div>
       </div>
 
-      <ExtracurricularCard item={item} preview />
+      <ExtracurricularCard item={item} viewerCountry={viewerCountry} preview />
 
       <p className="text-xs font-medium leading-relaxed text-[#0B4650]/50">
         Card action:{" "}

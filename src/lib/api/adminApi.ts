@@ -18,12 +18,14 @@ import type {
   AiTestResult,
   ItemEnvelope,
   ListEnvelope,
+  ListingCountryCount,
   ReviewCount,
   ReviewItem,
   ReviewStatusFilter,
   SignedUpload,
   SubscriberRow,
   TestimonialAdmin,
+  VisitorStats,
 } from "@/lib/api/adminTypes";
 
 /** An API error that also carries the response's `error.details`. */
@@ -110,12 +112,36 @@ export async function adminGetStats(
   });
 }
 
+/** Daily unique visitors by country over the last `days` UTC days (admin only). */
+export async function adminGetVisitorStats(
+  token: string | null,
+  days: number,
+): Promise<ItemEnvelope<VisitorStats>> {
+  return adminFetch<ItemEnvelope<VisitorStats>>("/admin/stats/visitors", token, {
+    method: "GET",
+    searchParams: { days },
+  });
+}
+
+/** Listing count per country, any status, desc by count (null = online). */
+export async function adminGetListingCountries(
+  token: string | null,
+): Promise<ItemEnvelope<ListingCountryCount[]>> {
+  return adminFetch<ItemEnvelope<ListingCountryCount[]>>(
+    "/admin/listings/countries",
+    token,
+    { method: "GET" },
+  );
+}
+
 export async function adminListListings(
   token: string | null,
   params: {
     status?: string;
     category?: string;
     q?: string;
+    /** ISO-2 code, or "online" for listings with no country. */
+    country?: string;
     /** "me" or a user id: listings that user submitted or authored. */
     addedBy?: string;
     limit?: number;

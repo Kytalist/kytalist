@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import { CategoryGrid } from "@/components/CategoryGrid";
 import { CoursesPromo } from "@/components/CoursesPromo";
-import { ExtracurricularCard } from "@/components/ExtracurricularCard";
 import { FeaturedEventsCarousel } from "@/components/FeaturedEventsCarousel";
 import { FinalCta } from "@/components/FinalCta";
 import { HeroCardStack } from "@/components/HeroCardStack";
@@ -23,10 +22,12 @@ import { TrustCards } from "@/components/TrustCards";
 import { UpcomingDeadlinesRail } from "@/components/UpcomingDeadlinesRail";
 import { getFeatured, getListings, getTrending } from "@/lib/api/listings";
 import { safeFetch } from "@/lib/api/safeFetch";
+import { countryFlag, countryName } from "@/lib/countries";
+import { getViewerCountry } from "@/lib/viewerCountry";
 
-// Home is statically generated and revalidated in the background, so visitors
-// get a CDN-cached page while listing edits appear within a minute.
-export const revalidate = 60;
+// Home renders per request because the local rail depends on the visitor's
+// country (cookie / proxy header). API reads stay in Next's data cache, keyed
+// by URL, so listing edits still appear within a minute.
 
 const pillars = [
   {
@@ -60,29 +61,29 @@ const pillars = [
 ];
 
 export default async function Home() {
-  const [featuredResult, trendingResult, recentResult, upcomingResult] =
+  const viewerCountry = await getViewerCountry();
+  const [featuredResult, trendingResult, localResult, internationalResult] =
     await Promise.all([
       safeFetch(() => getFeatured(), "featured"),
       safeFetch(() => getTrending(), "trending"),
-      safeFetch(() => getListings({ sort: "recent", limit: 8 }), "recent"),
-      safeFetch(() => getListings({ limit: 8 }), "upcoming"),
+      safeFetch(
+        () => getListings({ scope: "local", viewerCountry, limit: 8 }),
+        "local",
+      ),
+      safeFetch(
+        () => getListings({ scope: "international", viewerCountry, limit: 8 }),
+        "international",
+      ),
     ]);
 
   const featured = featuredResult.ok ? featuredResult.data : [];
   const trending = trendingResult.ok ? trendingResult.data : [];
-  const recentItems = recentResult.ok ? recentResult.data.data : [];
-  const upcomingItems = upcomingResult.ok ? upcomingResult.data.data : [];
+  const localItems = localResult.ok ? localResult.data.data : [];
+  const internationalItems = internationalResult.ok
+    ? internationalResult.data.data
+    : [];
+  const viewerLabel = `${countryFlag(viewerCountry)} ${countryName(viewerCountry)}`.trim();
   const requestTime = Date.now();
-
-  function isClosingSoon(item: { deadline?: string }): boolean {
-    if (!item.deadline) return false;
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(item.deadline.trim());
-    if (!m) return false;
-    const d = new Date(item.deadline);
-    const now = new Date();
-    const diff = (d.getTime() - now.getTime()) / (1000 * 60 * 60 * 24);
-    return diff >= 0 && diff <= 7;
-  }
 
   return (
     <div className="relative min-h-screen bg-[#F9F8F6]">
@@ -119,7 +120,7 @@ export default async function Home() {
               <p className="mt-6 max-w-2xl text-base font-semibold leading-relaxed text-[#0B4650]/75 text-pretty sm:text-lg lg:text-xl">
                 Kytalist gathers programs, competitions, internships, research
                 calls, and global opportunities into one calm place to browse by
-                fit, cost, grade, region, and urgency.
+                fit, cost, grade, location, and urgency.
               </p>
 
               <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4">
@@ -155,7 +156,7 @@ export default async function Home() {
                   },
                   {
                     label: "Compare",
-                    detail: "cost, grade, region",
+                    detail: "cost, grade, location",
                     icon: BookOpen,
                     tint: "bg-[#FFE4C4]/80",
                   },
@@ -207,30 +208,73 @@ export default async function Home() {
 
         <CoursesPromo />
 
-        <FeaturedEventsCarousel items={featured} />
+        <FeaturedEventsCarousel items={featured} viewerCountry={viewerCountry} />
 
         <CategoryGrid />
 
-        {/* Upcoming deadlines rail */}
-        {upcomingItems.length > 0 ? (
-          <section className="mx-auto max-w-360 px-4 pb-16 pt-2 sm:px-6">
+        {/* Events in the visitor's country; hidden when there are none. */}
+        {localItems.length > 0 ? (
+          <section
+            aria-labelledby="home-local-events"
+            className="mx-auto max-w-360 px-4 pb-16 pt-2 sm:px-6"
+          >
             <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <p className="text-xs font-bold uppercase tracking-wider text-[#0B4650]/45">
-                  Closing soon
+                  Near you
                 </p>
-                <h2 className="font-display text-2xl font-bold text-[#0B4650]">
-                  Upcoming deadlines
+                <h2
+                  id="home-local-events"
+                  className="font-display text-2xl font-bold text-[#0B4650]"
+                >
+                  Happening in {viewerLabel}
                 </h2>
               </div>
               <Link
-                href="/activities?sort=deadline"
+                href="/activities?scope=local"
                 className="inline-flex items-center gap-2 text-sm font-bold text-[#0B4650] hover:text-[#F28F6B]"
               >
                 See all <ArrowRight className="h-4 w-4" aria-hidden />
               </Link>
             </div>
-            <UpcomingDeadlinesRail items={upcomingItems} now={requestTime} />
+            <UpcomingDeadlinesRail
+              items={localItems}
+              now={requestTime}
+              viewerCountry={viewerCountry}
+            />
+          </section>
+        ) : null}
+
+        {/* Events abroad and online */}
+        {internationalItems.length > 0 ? (
+          <section
+            aria-labelledby="home-international-events"
+            className="mx-auto max-w-360 px-4 pb-16 pt-2 sm:px-6"
+          >
+            <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-[#0B4650]/45">
+                  Around the world
+                </p>
+                <h2
+                  id="home-international-events"
+                  className="font-display text-2xl font-bold text-[#0B4650]"
+                >
+                  International events
+                </h2>
+              </div>
+              <Link
+                href="/activities?scope=international"
+                className="inline-flex items-center gap-2 text-sm font-bold text-[#0B4650] hover:text-[#F28F6B]"
+              >
+                See all <ArrowRight className="h-4 w-4" aria-hidden />
+              </Link>
+            </div>
+            <UpcomingDeadlinesRail
+              items={internationalItems}
+              now={requestTime}
+              viewerCountry={viewerCountry}
+            />
           </section>
         ) : null}
 
@@ -252,7 +296,7 @@ export default async function Home() {
           <TrustCards />
         </section>
 
-        <TrendingPrograms items={trending} />
+        <TrendingPrograms items={trending} viewerCountry={viewerCountry} />
 
         <section className="mx-auto max-w-360 px-4 pb-16 pt-2 sm:px-6">
           <h2 className="font-display mb-8 text-2xl font-bold text-[#0B4650]">

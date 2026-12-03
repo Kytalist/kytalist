@@ -10,14 +10,21 @@ import {
   type RawSearchParams,
 } from "@/lib/api/searchParams";
 import { mergeListingFilterOptions } from "@/lib/data";
+import { getViewerCountry } from "@/lib/viewerCountry";
 
 
 type Props = { searchParams: Promise<RawSearchParams> };
 
 export default async function CompetitionPage({ searchParams }: Props) {
-  const raw = await searchParams;
+  const [raw, viewerCountry] = await Promise.all([
+    searchParams,
+    getViewerCountry(),
+  ]);
   const filters = parseListingsFilters(raw);
-  const params = filtersToListParams(filters, "competition", { limit: 500 });
+  const params = filtersToListParams(filters, "competition", {
+    limit: 500,
+    viewerCountry,
+  });
   const [result, metaResult] = await Promise.all([
     safeFetch(() => getListings(params), "competition"),
     safeFetch(() => getMeta(), "meta"),
@@ -36,7 +43,7 @@ export default async function CompetitionPage({ searchParams }: Props) {
         <PageHero
           eyebrow="Competition"
           title="Tech contests, hackathons & startup challenges."
-          description="Find competitions across every domain. Filter by type, region, grade, and cost to discover the ones worth your time."
+          description="Find competitions across every domain. Filter by type, location, grade, and cost to discover the ones worth your time."
         />
         <ExtracurricularsExplorer
           key={`competition:${JSON.stringify(filters)}`}
@@ -46,6 +53,7 @@ export default async function CompetitionPage({ searchParams }: Props) {
           hrefBase="/competition"
           category="competition"
           filterOptions={filterOptions}
+          viewerCountry={viewerCountry}
           loadFailed={!result.ok}
         />
       </main>

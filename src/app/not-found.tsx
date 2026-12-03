@@ -3,6 +3,7 @@ import { ArrowLeft, BookOpen, Briefcase, Compass, Trophy } from "lucide-react";
 import { MeshBackground } from "@/components/MeshBackground";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteNav } from "@/components/SiteNav";
+import { getViewerCountry } from "@/lib/viewerCountry";
 
 const quickLinks = [
   { href: "/academic", label: "Academic", icon: BookOpen },
@@ -11,11 +12,12 @@ const quickLinks = [
   { href: "/opportunities", label: "Opportunities", icon: Compass },
 ];
 
-export default function NotFound() {
+export default async function NotFound() {
+  const viewerCountry = await getViewerCountry();
   return (
     <div className="relative min-h-screen bg-[#F9F8F6]">
       <MeshBackground />
-      <SiteNav />
+      <SiteNav viewerCountry={viewerCountry} />
 
       <main className="relative z-10 mx-auto flex min-h-screen max-w-[1440px] flex-col items-center justify-center px-4 pb-32 pt-32 sm:px-6">
         {/* Watermark 404 */}

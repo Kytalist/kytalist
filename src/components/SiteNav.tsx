@@ -17,6 +17,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { CountryPicker } from "@/components/CountryPicker";
 
 type NavCategory = {
   label: string;
@@ -98,7 +99,15 @@ const liveNavItems = new Set([
   "MUN",
 ]);
 
-export function SiteNav() {
+type SiteNavProps = {
+  /**
+   * Visitor's ISO-2 country, resolved server-side via getViewerCountry().
+   * The country picker is hidden when omitted (e.g. the root not-found page).
+   */
+  viewerCountry?: string;
+};
+
+export function SiteNav({ viewerCountry }: SiteNavProps) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openCategory, setOpenCategory] = useState<string | null>(null);
@@ -267,6 +276,12 @@ export function SiteNav() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {viewerCountry ? (
+            <CountryPicker
+              current={viewerCountry}
+              className="hidden md:inline-flex"
+            />
+          ) : null}
           <a
             href={COURSES_URL}
             target="_blank"
@@ -319,6 +334,14 @@ export function SiteNav() {
         }`}
       >
         <div className="p-3">
+          {viewerCountry ? (
+            <CountryPicker
+              current={viewerCountry}
+              variant="full"
+              className="mb-2"
+            />
+          ) : null}
+
           <Link
             href="/activities"
             onClick={closeMenus}

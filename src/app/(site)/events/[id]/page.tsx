@@ -12,12 +12,17 @@ import {
 } from "lucide-react";
 import { Markdown } from "@/components/Markdown";
 import { MeshBackground } from "@/components/MeshBackground";
-import { ExtracurricularCard } from "@/components/ExtracurricularCard";
+import {
+  ExtracurricularCard,
+  LocationChip,
+} from "@/components/ExtracurricularCard";
 import { EventProgressTracker } from "@/components/EventProgressTracker";
 import { getListing, getListings } from "@/lib/api/listings";
 import type { Listing } from "@/lib/api/types";
 import { safeFetch } from "@/lib/api/safeFetch";
 import { formatEventDate, formatGrades } from "@/lib/format";
+import { countryFlag, countryName, locationBadge } from "@/lib/countries";
+import { getViewerCountry } from "@/lib/viewerCountry";
 
 // Detail pages render on demand so admin edits are visible immediately.
 export const dynamic = "force-dynamic";
@@ -104,6 +109,11 @@ export default async function EventDetailPage({ params }: Props) {
   }
 
   const item = result.data;
+  const viewerCountry = await getViewerCountry();
+  const badge = locationBadge(item, viewerCountry);
+  const countryLabel = item.country
+    ? `${countryFlag(item.country)} ${countryName(item.country)}`.trim()
+    : null;
   const eventHref = item.eventUrl?.trim();
   const eventDateLabel = formatEventDate(item.eventStartAt, item.eventEndAt);
   const gradesLabel = formatGrades(item.grades);
@@ -118,6 +128,7 @@ export default async function EventDetailPage({ params }: Props) {
     const res = await getListings({
       category: item.category,
       sort: "deadline",
+      viewerCountry,
       limit: RELATED_LIMIT * 3,
     });
     return pickRelatedEvents(item, res.data);
@@ -159,9 +170,18 @@ export default async function EventDetailPage({ params }: Props) {
                   {label}
                 </span>
               ))}
-              <span className="rounded-full bg-[#0B4650]/6 px-3 py-1 text-[11px] font-bold text-[#0B4650]/70">
-                {item.region}
-              </span>
+              {badge.kind === "local" ? (
+                <span className="rounded-full bg-[#0B4650]/6 px-3 py-1 text-[11px] font-bold text-[#0B4650]/70">
+                  {countryLabel}
+                </span>
+              ) : (
+                // Abroad: "International · <flag> <name>"; null country: "Online".
+                <LocationChip
+                  kind={badge.kind}
+                  label={badge.label}
+                  className="px-3 py-1 text-[11px]"
+                />
+              )}
               {item.cost ? (
                 <span
                   className={`rounded-full px-3 py-1 text-[11px] font-bold uppercase tracking-wide ${costTint[item.cost] ?? "bg-[#0B4650]/6 text-[#0B4650]"}`}
@@ -290,7 +310,11 @@ export default async function EventDetailPage({ params }: Props) {
 
             <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
               {related.map((suggestion) => (
-                <ExtracurricularCard key={suggestion.id} item={suggestion} />
+                <ExtracurricularCard
+                  key={suggestion.id}
+                  item={suggestion}
+                  viewerCountry={viewerCountry}
+                />
               ))}
             </div>
           </section>

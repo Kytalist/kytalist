@@ -15,6 +15,7 @@ import type {
   Meta,
   SortOption,
 } from "@/lib/api/types";
+import { countryName, normalizeCountryCode } from "@/lib/countries";
 
 export type {
   CostOption,
@@ -98,7 +99,10 @@ export const regions = [
 ] as const;
 
 export type ListingFilterOptions = {
+  /** Legacy region options (kept for old `?region=` links). */
   regions: readonly string[];
+  /** ISO-2 codes (uppercase) that have listings, sorted by display name. */
+  countries: readonly string[];
   extracurricularTypes: readonly string[];
   costOptions: readonly string[];
   gradeOptions: readonly string[];
@@ -107,11 +111,25 @@ export type ListingFilterOptions = {
 
 export const defaultListingFilterOptions: ListingFilterOptions = {
   regions,
+  countries: [],
   extracurricularTypes,
   costOptions,
   gradeOptions,
   sortOptions,
 };
+
+function mergeCountryOptions(
+  ...groups: Array<readonly (string | null | undefined)[] | null | undefined>
+): string[] {
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const value of group ?? []) {
+      const code = normalizeCountryCode(value);
+      if (code) seen.add(code);
+    }
+  }
+  return [...seen].sort((a, b) => countryName(a).localeCompare(countryName(b)));
+}
 
 function mergeStringOptions(
   sentinel: string,
@@ -164,6 +182,10 @@ export function mergeListingFilterOptions(
       regions,
       meta?.regions,
       items.map((item) => item.region),
+    ),
+    countries: mergeCountryOptions(
+      meta?.countries,
+      items.map((item) => item.country),
     ),
     extracurricularTypes: mergeStringOptions(
       "All",

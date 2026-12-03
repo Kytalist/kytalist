@@ -47,15 +47,31 @@ import type {
   Listing,
 } from "@/lib/api/types";
 import { getSupabaseAccessToken } from "@/lib/supabase/client";
+import { COUNTRY_CODES, countryFlag, countryName } from "@/lib/countries";
 
-const REGIONS = ["Bangladesh", "International"] as const;
+/** Country a new listing starts with. */
+const DEFAULT_LISTING_COUNTRY = "BD";
+
+/**
+ * Legacy `region` for the live preview and the AI-format request, using the
+ * server's rule. Saves send only `country`; the API derives region from it.
+ */
+function legacyRegionFor(country: string | null): string {
+  return country === "BD" ? "Bangladesh" : "International";
+}
+
+/** "<flag> <name>" for an ISO-2 code. */
+function countryOptionLabel(code: string): string {
+  return `${countryFlag(code)} ${countryName(code)}`.trim();
+}
 
 /** API field names (422 INCOMPLETE_LISTING details) → form labels. */
 const REVIEW_FIELD_LABELS: Record<string, string> = {
   title: "Title",
   org: "Organisation",
   location: "Location",
-  region: "Region",
+  country: "Country",
+  region: "Country",
   category: "Category",
   description: "Description",
   image: "Cover image",
@@ -190,7 +206,10 @@ export function ListingForm({ listingId }: Props) {
   const [org, setOrg] = useState("");
   const [orgLogo, setOrgLogo] = useState("");
   const [location, setLocation] = useState("");
-  const [region, setRegion] = useState<string>("Bangladesh");
+  /** ISO-2 code; null = online / worldwide. */
+  const [country, setCountry] = useState<string | null>(
+    DEFAULT_LISTING_COUNTRY,
+  );
   const [description, setDescription] = useState(
     isNew ? DEFAULT_DESCRIPTION_TEMPLATE : "",
   );
@@ -226,7 +245,6 @@ export function ListingForm({ listingId }: Props) {
   const [cost, setCost] = useState<string>("");
   const [grades, setGrades] = useState<string[]>([]);
   const [featured, setFeatured] = useState(false);
-  const [international, setInternational] = useState(false);
   const [status, setStatus] = useState<AdminListingStatus>("draft");
   /** Status as last read from the API; edits only send `status` if changed. */
   const [loadedStatus, setLoadedStatus] = useState<AdminListingStatus | null>(
@@ -281,7 +299,8 @@ export function ListingForm({ listingId }: Props) {
       org: org.trim() || "Organization name",
       orgLogo: orgLogo.trim() || undefined,
       location: location.trim() || "Location",
-      region,
+      region: legacyRegionFor(country),
+      country,
       description:
         description.trim() ||
         "Add a description to see how it reads in the catalog.",
@@ -299,7 +318,6 @@ export function ListingForm({ listingId }: Props) {
       cost: (cost || undefined) as CostOption | undefined,
       grades,
       featured,
-      international,
     };
   }, [
     id,
@@ -307,7 +325,7 @@ export function ListingForm({ listingId }: Props) {
     org,
     orgLogo,
     location,
-    region,
+    country,
     description,
     descriptionEnabled,
     image,
@@ -323,7 +341,6 @@ export function ListingForm({ listingId }: Props) {
     cost,
     grades,
     featured,
-    international,
   ]);
 
   const eventDays = useMemo(
@@ -444,7 +461,8 @@ export function ListingForm({ listingId }: Props) {
         title: title.trim() || undefined,
         org: org.trim() || undefined,
         location: location.trim() || undefined,
-        region,
+        region: legacyRegionFor(country),
+        country: country ?? undefined,
         category,
         deadline: deadline.trim() || undefined,
         deadlineAt: fromDatetimeLocalValue(deadlineAtLocal) ?? undefined,
@@ -498,7 +516,14 @@ export function ListingForm({ listingId }: Props) {
         setOrg(L.org);
         setOrgLogo(L.orgLogo ?? "");
         setLocation(L.location);
-        setRegion(L.region);
+        // Older API builds have no `country`; map the legacy region instead.
+        setCountry(
+          L.country !== undefined
+            ? L.country
+            : L.region === "Bangladesh"
+              ? "BD"
+              : null,
+        );
         setDescription(L.description ?? "");
         setDescriptionEnabled(L.descriptionEnabled ?? false);
         setImage(L.image);
@@ -521,7 +546,6 @@ export function ListingForm({ listingId }: Props) {
         setCost(L.cost ?? "");
         setGrades(L.grades ?? []);
         setFeatured(Boolean(L.featured));
-        setInternational(Boolean(L.international));
         applyServerListing(L);
       } catch (e) {
         if (!cancelled)
@@ -602,7 +626,8 @@ export function ListingForm({ listingId }: Props) {
       org,
       orgLogo: orgLogo.trim() || null,
       location,
-      region,
+      // The server derives the legacy region / international fields from it.
+      country,
       description,
       descriptionEnabled,
       image,
@@ -623,7 +648,6 @@ export function ListingForm({ listingId }: Props) {
       cost: cost || null,
       grades,
       featured,
-      international,
       // Only send status when it was deliberately changed, so saving edits
       // never overwrites a status set elsewhere (e.g. by review).
       ...(isNew || status !== loadedStatus ? { status } : {}),
@@ -931,20 +955,6 @@ export function ListingForm({ listingId }: Props) {
                 </span>
               </span>
             </label>
-            <label className="flex items-start gap-3 rounded-2xl border border-[#0B4650]/10 bg-white/55 p-4 text-sm font-semibold text-[#0B4650]">
-              <input
-                type="checkbox"
-                checked={international}
-                onChange={(e) => setInternational(e.target.checked)}
-                className="mt-1 h-4 w-4 rounded border-[#0B4650]/20 text-[#0B4650]"
-              />
-              <span>
-                <span className="block">International Event</span>
-                <span className="mt-0.5 block text-xs font-medium leading-relaxed text-[#0B4650]/60">
-                  Tag and prioritize this listing as an international event.
-                </span>
-              </span>
-            </label>
             <label className="flex flex-col gap-1.5 text-sm font-semibold text-[#0B4650]">
               Event link
               <input
@@ -1052,20 +1062,7 @@ export function ListingForm({ listingId }: Props) {
               </div>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5 text-sm font-semibold text-[#0B4650]">
-                Region
-                <select
-                  value={region}
-                  onChange={(e) => setRegion(e.target.value)}
-                  className="rounded-xl border border-[#0B4650]/15 bg-white/80 px-4 py-2.5 text-sm font-medium outline-none focus:border-[#0B4650]/30"
-                >
-                  {REGIONS.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <CountryField value={country} onChange={setCountry} />
               <label className="flex flex-col gap-1.5 text-sm font-semibold text-[#0B4650]">
                 Category
                 <select
@@ -1646,5 +1643,94 @@ export function ListingForm({ listingId }: Props) {
         </aside>
       </div>
     </form>
+  );
+}
+
+const ONLINE_OPTION = "__online";
+
+/**
+ * Searchable country picker: a filter box narrows the select below it. The
+ * first option is "Online / worldwide" (stored as null).
+ */
+function CountryField({
+  value,
+  onChange,
+}: {
+  value: string | null;
+  onChange: (next: string | null) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const sorted = useMemo(
+    () =>
+      [...COUNTRY_CODES].sort((a, b) =>
+        countryName(a).localeCompare(countryName(b)),
+      ),
+    [],
+  );
+  const needle = query.trim().toLowerCase();
+  const filtered = needle
+    ? sorted.filter(
+        (code) =>
+          code.toLowerCase() === needle ||
+          countryName(code).toLowerCase().includes(needle),
+      )
+    : sorted;
+  // Keep the current choice visible even when the filter hides it.
+  const options =
+    value && !filtered.includes(value) ? [value, ...filtered] : filtered;
+
+  return (
+    <div className="flex flex-col gap-1.5 text-sm font-semibold text-[#0B4650]">
+      <label htmlFor="listing-country">Country</label>
+      <input
+        type="search"
+        value={query}
+        // Typing only filters the list below. The value changes on an
+        // explicit pick in the select, or on Enter with an exact/single
+        // match, so intermediate keystrokes ("Ni" → Nicaragua while typing
+        // "Nigeria") never get saved.
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault(); // don't submit the listing form
+          const n = query.trim().toLowerCase();
+          if (!n) return;
+          const matches = sorted.filter(
+            (code) =>
+              code.toLowerCase() === n ||
+              countryName(code).toLowerCase().includes(n),
+          );
+          const exact = matches.find(
+            (code) =>
+              code.toLowerCase() === n || countryName(code).toLowerCase() === n,
+          );
+          const pick = exact ?? (matches.length === 1 ? matches[0] : undefined);
+          if (pick) onChange(pick);
+        }}
+        placeholder="Search countries… (Enter to pick)"
+        aria-label="Search countries"
+        className="rounded-xl border border-[#0B4650]/15 bg-white/80 px-4 py-2 text-sm font-medium outline-none focus:border-[#0B4650]/30"
+      />
+      <select
+        id="listing-country"
+        value={value ?? ONLINE_OPTION}
+        onChange={(e) =>
+          onChange(e.target.value === ONLINE_OPTION ? null : e.target.value)
+        }
+        className="rounded-xl border border-[#0B4650]/15 bg-white/80 px-4 py-2.5 text-sm font-medium outline-none focus:border-[#0B4650]/30"
+      >
+        <option value={ONLINE_OPTION}>🌐 Online / worldwide</option>
+        {options.map((code) => (
+          <option key={code} value={code}>
+            {countryOptionLabel(code)}
+          </option>
+        ))}
+      </select>
+      <span className="text-xs font-medium leading-relaxed text-[#0B4650]/55">
+        Where the event takes place. Visitors from this country see it as
+        local; everyone else sees it as International. Online events show as
+        Online.
+      </span>
+    </div>
   );
 }

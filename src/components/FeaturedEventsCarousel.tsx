@@ -12,12 +12,16 @@ import { useEffect, useState } from "react";
 import type { Listing } from "@/lib/api/types";
 import { recordListingClick } from "@/lib/api/listings";
 import { formatCardDate, stripMarkdown } from "@/lib/format";
+import { locationBadge } from "@/lib/countries";
+import { LocationChip } from "@/components/ExtracurricularCard";
 
 type Props = {
   items: Listing[];
+  /** Visitor's ISO-2 country; featured items are the same for everyone. */
+  viewerCountry: string;
 };
 
-export function FeaturedEventsCarousel({ items }: Props) {
+export function FeaturedEventsCarousel({ items, viewerCountry }: Props) {
   const [active, setActive] = useState(0);
   const hasMultiple = items.length > 1;
 
@@ -82,7 +86,7 @@ export function FeaturedEventsCarousel({ items }: Props) {
                 className="w-full shrink-0"
                 aria-hidden={index !== active}
               >
-                <FeaturedEventCard item={item} />
+                <FeaturedEventCard item={item} viewerCountry={viewerCountry} />
               </div>
             ))}
           </div>
@@ -111,7 +115,14 @@ export function FeaturedEventsCarousel({ items }: Props) {
   );
 }
 
-function FeaturedEventCard({ item }: { item: Listing }) {
+function FeaturedEventCard({
+  item,
+  viewerCountry,
+}: {
+  item: Listing;
+  viewerCountry: string;
+}) {
+  const badge = locationBadge(item, viewerCountry);
   const eventHref = item.eventUrl?.trim();
   const detailHref = `/events/${item.id}`;
   const dateLabel = formatCardDate(item);
@@ -133,6 +144,11 @@ function FeaturedEventCard({ item }: { item: Listing }) {
               {item.cost}
             </span>
           ) : null}
+          <LocationChip
+            kind={badge.kind}
+            label={badge.label}
+            className="px-3 py-1 text-[11px]"
+          />
         </div>
 
         <div>

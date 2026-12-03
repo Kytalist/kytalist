@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ChevronDown, Loader2 } from "lucide-react";
 import {
   COUNTRY_CODES,
+  COUNTRY_CHOICE_COOKIE,
   COUNTRY_COOKIE,
   COUNTRY_COOKIE_MAX_AGE,
   countryFlag,
@@ -30,7 +31,10 @@ function writeCountryCookie(code: string): void {
     typeof window !== "undefined" && window.location.protocol === "https:"
       ? "; secure"
       : "";
-  document.cookie = `${COUNTRY_COOKIE}=${code}; path=/; max-age=${COUNTRY_COOKIE_MAX_AGE}; samesite=lax${secure}`;
+  const attrs = `path=/; max-age=${COUNTRY_COOKIE_MAX_AGE}; samesite=lax${secure}`;
+  document.cookie = `${COUNTRY_COOKIE}=${code}; ${attrs}`;
+  // Mark it as the visitor's own choice so geo detection doesn't override it.
+  document.cookie = `${COUNTRY_CHOICE_COOKIE}=1; ${attrs}`;
 }
 
 type Props = {

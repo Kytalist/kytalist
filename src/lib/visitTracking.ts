@@ -3,13 +3,14 @@
  *
  * One browser counts once per UTC day: the `ky_seen` cookie holds the UTC date
  * it was last counted. The country recorded is the physical one from the
- * Vercel geo header (never the `ky_country` preference); "XX" when unknown.
+ * geo headers (Cloudflare `cf-ipcountry`, then Vercel), never the
+ * `ky_country` preference; "XX" when unknown.
  * Tracking is off entirely (no API call, no cookie) when `TRACK_SECRET` is
  * empty.
  */
 import type { NextRequest, NextResponse } from "next/server";
 import { getApiBaseUrl } from "@/lib/api/client";
-import { normalizeCountryCode } from "@/lib/countries";
+import { geoCountryFromHeaders } from "@/lib/countries";
 
 export const SEEN_COOKIE = "ky_seen";
 /** Two days, so a cookie from "yesterday" is still readable and compared. */
@@ -46,8 +47,7 @@ export function isCountableRequest(request: NextRequest): boolean {
 /** Physical visitor country from the geo header, or "XX". */
 export function visitorCountry(request: NextRequest): string {
   return (
-    normalizeCountryCode(request.headers.get("x-vercel-ip-country")) ??
-    UNKNOWN_COUNTRY
+geoCountryFromHeaders(request.headers) ?? UNKNOWN_COUNTRY
   );
 }
 

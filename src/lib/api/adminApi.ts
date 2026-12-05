@@ -9,8 +9,15 @@ import type {
   AdminUser,
   AdminUserRole,
   AuditLogRow,
+  BulkDeleteListingsResult,
+  BulkSendForReviewResult,
   FormatDescriptionRequest,
   FormatDescriptionResult,
+  ImportCommitRequest,
+  ImportCommitResult,
+  ImportPreviewResult,
+  ListingImportDetail,
+  ListingImportSummary,
   AiQuotaResult,
   AiSettings,
   AiSettingsUpdate,
@@ -620,6 +627,35 @@ export async function adminSendListingForReview(
   );
 }
 
+/** Delete up to 200 listings; partial success comes back as HTTP 200. */
+export async function adminBulkDeleteListings(
+  token: string | null,
+  ids: string[],
+): Promise<ItemEnvelope<BulkDeleteListingsResult>> {
+  return adminFetch<ItemEnvelope<BulkDeleteListingsResult>>(
+    "/admin/listings/bulk/delete",
+    token,
+    { method: "POST", json: { ids } },
+  );
+}
+
+/**
+ * Send up to 200 Pending/Rejected listings for review (auto-approved owners
+ * go straight to Published). Partial success comes back as HTTP 200.
+ */
+export async function adminBulkSendForReview(
+  token: string | null,
+  ids: string[],
+  note?: string,
+): Promise<ItemEnvelope<BulkSendForReviewResult>> {
+  const trimmed = note?.trim();
+  return adminFetch<ItemEnvelope<BulkSendForReviewResult>>(
+    "/admin/listings/bulk/send-for-review",
+    token,
+    { method: "POST", json: trimmed ? { ids, note: trimmed } : { ids } },
+  );
+}
+
 /** PUT file to Supabase signed upload URL (not the API). */
 export async function uploadToSignedUrl(
   uploadUrl: string,
@@ -639,5 +675,145 @@ export async function uploadToSignedUrl(
   });
   if (!res.ok) {
     throw new ApiError(`Upload failed: ${res.status}`, res.status);
+  }
+}
+
+/* ---------- CSV import ---------- */
+
+/** Parse + validate a CSV without writing anything. */
+export async function adminImportPreview(
+  token: string | null,
+  csv: string,
+): Promise<ItemEnvelope<ImportPreviewResult>> {
+  return adminFetch<ItemEnvelope<ImportPreviewResult>>(
+    "/admin/listings/import/preview",
+    token,
+    { method: "POST", json: { csv } },
+  );
+}
+
+/** Re-validate on the server and create the importable rows. */
+export async function adminImportCommit(
+  token: string | null,
+  body: ImportCommitRequest,
+): Promise<ItemEnvelope<ImportCommitResult>> {
+  return adminFetch<ItemEnvelope<ImportCommitResult>>(
+    "/admin/listings/import/commit",
+    token,
+    { method: "POST", json: body },
+  );
+}
+
+/** Fetch the CSV template with the auth token and save it as a file. */
+export async function adminDownloadImportTemplate(
+  token: string | null,
+): Promise<void> {
+  if (!token) {
+    throw new ApiError("You must be signed in", 401, "UNAUTHORIZED");
+  }
+  const res = await fetch(buildUrl("/admin/listings/import/template"), {
+    method: "GET",
+    cache: "no-store",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    let message = `Request failed: ${res.status}`;
+    let code: string | undefined;
+    try {
+      const body = (await res.json()) as {
+        error?: { message?: string; code?: string };
+      };
+      if (body?.error?.message) message = body.error.message;
+      if (body?.error?.code) code = body.error.code;
+    } catch {
+      /* ignore */
+    }
+    throw new AdminApiError(message, res.status, code);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "kytalist-import-template.csv";
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    // Give the browser a tick to start the download before revoking.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+/* ---------- CSV import history ---------- */
+
+/** Committed imports, newest first. Staff only see their own. */
+export async function adminListImports(
+  token: string | null,
+  params: { limit?: number; offset?: number } = {},
+): Promise<ListEnvelope<ListingImportSummary>> {
+  return adminFetch<ListEnvelope<ListingImportSummary>>(
+    "/admin/listings/imports",
+    token,
+    { method: "GET", searchParams: { limit: params.limit, offset: params.offset } },
+  );
+}
+
+/** One import with its result and the current state of its listings. */
+export async function adminGetImport(
+  token: string | null,
+  id: string,
+): Promise<ItemEnvelope<ListingImportDetail>> {
+  return adminFetch<ItemEnvelope<ListingImportDetail>>(
+    `/admin/listings/imports/${encodeURIComponent(id)}`,
+    token,
+    { method: "GET" },
+  );
+}
+
+/** Fetch an import's original CSV with the auth token and save it. */
+export async function adminDownloadImportCsv(
+  token: string | null,
+  id: string,
+  fileName: string,
+): Promise<void> {
+  if (!token) {
+    throw new ApiError("You must be signed in", 401, "UNAUTHORIZED");
+  }
+  const res = await fetch(
+    buildUrl(`/admin/listings/imports/${encodeURIComponent(id)}/csv`),
+    {
+      method: "GET",
+      cache: "no-store",
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  if (!res.ok) {
+    let message = `Request failed: ${res.status}`;
+    let code: string | undefined;
+    try {
+      const body = (await res.json()) as {
+        error?: { message?: string; code?: string };
+      };
+      if (body?.error?.message) message = body.error.message;
+      if (body?.error?.code) code = body.error.code;
+    } catch {
+      /* ignore */
+    }
+    throw new AdminApiError(message, res.status, code);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName || "import.csv";
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }

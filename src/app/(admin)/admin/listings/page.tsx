@@ -19,6 +19,7 @@ import {
   Plus,
   Search,
   Star,
+  Upload,
   UserRound,
   X,
   XCircle,
@@ -28,6 +29,16 @@ import {
   useAdminViewer,
 } from "@/components/admin/AdminRoleContext";
 import { notifyReviewCountChanged } from "@/components/admin/usePendingReviewCount";
+import { AdminErrorBanner } from "@/components/admin/AdminErrorBanner";
+import {
+  BulkActionBar,
+  BulkDeleteDialog,
+  BulkResultBanner,
+  BulkReviewDialog,
+  SelectCheckbox,
+  canSendForReview,
+  type BulkOutcome,
+} from "@/components/admin/ListingBulkActions";
 import {
   addedAtOf,
   formatShortDate,
@@ -43,6 +54,8 @@ import {
 import { listingCountsOf } from "@/lib/admin/contributors";
 import {
   adminApproveSubmission,
+  adminBulkDeleteListings,
+  adminBulkSendForReview,
   adminGetListingCountries,
   adminListListings,
   adminListUsers,
@@ -51,6 +64,7 @@ import {
 import type {
   AdminListing,
   AdminUser,
+  BulkListingFailure,
   ListingCountryCount,
 } from "@/lib/api/adminTypes";
 import { ApiError } from "@/lib/api/client";
@@ -320,6 +334,46 @@ function ListingsTable() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  // Bulk selection is scoped to the visible page: changing filters or page
+  // drops it, so an action never touches rows the user can't see.
+  const selectionKey = `${filterKey}|${offset}`;
+  const [selection, setSelection] = useState<{
+    key: string;
+    ids: Set<string>;
+  }>({ key: selectionKey, ids: new Set() });
+  const selectedIds =
+    selection.key === selectionKey ? selection.ids : new Set<string>();
+  const selectedRows = items.filter((row) => selectedIds.has(row.id));
+  const [bulkBusy, setBulkBusy] = useState<"delete" | "review" | null>(null);
+  const [bulkDialog, setBulkDialog] = useState<"delete" | "review" | null>(
+    null,
+  );
+  const [bulkOutcome, setBulkOutcome] = useState<BulkOutcome | null>(null);
+  const [bulkError, setBulkError] = useState<{
+    message: string;
+    session: boolean;
+  } | null>(null);
+
+  function setSelectedIds(update: (prev: Set<string>) => Set<string>) {
+    setSelection((s) => {
+      const prev = s.key === selectionKey ? s.ids : new Set<string>();
+      return { key: selectionKey, ids: update(prev) };
+    });
+  }
+
+  function toggleRow(id: string, on: boolean) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function toggleAllOnPage(on: boolean) {
+    setSelectedIds(() => (on ? new Set(items.map((r) => r.id)) : new Set()));
+  }
+
   function updateQuery(patch: Record<string, string | null>) {
     const next = new URLSearchParams(searchParams.toString());
     for (const [key, value] of Object.entries(patch)) {
@@ -346,6 +400,11 @@ function ListingsTable() {
         limit,
         offset,
       });
+      if (res.data.length === 0 && offset > 0 && res.meta.total > 0) {
+        // The page emptied out (e.g. after a bulk delete): step back.
+        setOffset(Math.floor((res.meta.total - 1) / limit) * limit);
+        return;
+      }
       setItems(res.data);
       setTotal(res.meta.total);
     } catch (e) {
@@ -535,6 +594,102 @@ function ListingsTable() {
     }
   }
 
+  function describeBulkError(err: unknown, what: string) {
+    if (err instanceof ApiError && err.status === 401) {
+      return { message: "Your session expired.", session: true };
+    }
+    return {
+      message:
+        err instanceof ApiError ? err.message : `Failed to ${what}. Try again.`,
+      session: false,
+    };
+  }
+
+  function withTitles(failed: BulkListingFailure[], rows: AdminListing[]) {
+    return failed.map((f) => ({
+      ...f,
+      displayTitle:
+        f.title ?? rows.find((r) => r.id === f.id)?.title ?? `Listing ${f.id}`,
+    }));
+  }
+
+  async function finishBulk(succeededIds: string[]) {
+    // Keep failed rows selected so they're easy to find and retry.
+    const done = new Set(succeededIds);
+    setSelectedIds((prev) => new Set([...prev].filter((id) => !done.has(id))));
+    if (succeededIds.length > 0) notifyReviewCountChanged();
+    await Promise.all([load(), loadCounts()]);
+  }
+
+  async function runBulkDelete() {
+    const rows = selectedRows;
+    if (rows.length === 0) return;
+    setBulkBusy("delete");
+    setBulkError(null);
+    setBulkOutcome(null);
+    setNotice(null);
+    try {
+      const token = await getSupabaseAccessToken();
+      const res = await adminBulkDeleteListings(
+        token,
+        rows.map((r) => r.id),
+      );
+      setBulkOutcome({
+        kind: "delete",
+        succeeded: res.data.succeeded.length,
+        autoPublished: 0,
+        skipped: 0,
+        failed: withTitles(res.data.failed, rows),
+      });
+      setBulkDialog(null);
+      await finishBulk(res.data.succeeded.map((s) => s.id));
+    } catch (err) {
+      setBulkDialog(null);
+      setBulkError(describeBulkError(err, "delete the listings"));
+    } finally {
+      setBulkBusy(null);
+    }
+  }
+
+  async function runBulkReview(note: string) {
+    const rows = selectedRows;
+    const eligible = rows.filter(canSendForReview);
+    if (eligible.length === 0) return;
+    setBulkBusy("review");
+    setBulkError(null);
+    setBulkOutcome(null);
+    setNotice(null);
+    try {
+      const token = await getSupabaseAccessToken();
+      const res = await adminBulkSendForReview(
+        token,
+        eligible.map((r) => r.id),
+        note,
+      );
+      setBulkOutcome({
+        kind: "review",
+        succeeded: res.data.succeeded.length,
+        autoPublished: res.data.succeeded.filter(
+          (s) => s.status === "published",
+        ).length,
+        skipped: rows.length - eligible.length,
+        failed: withTitles(res.data.failed, rows),
+      });
+      setBulkDialog(null);
+      await finishBulk(res.data.succeeded.map((s) => s.id));
+    } catch (err) {
+      setBulkDialog(null);
+      setBulkError(describeBulkError(err, "send the listings for review"));
+    } finally {
+      setBulkBusy(null);
+    }
+  }
+
+  const pageIds = loading ? [] : items.map((r) => r.id);
+  const selectedOnPage = pageIds.filter((id) => selectedIds.has(id)).length;
+  const allOnPageSelected =
+    pageIds.length > 0 && selectedOnPage === pageIds.length;
+
   const filtersActive = Boolean(q || status || category || country);
   const countryOptions = countryCounts.filter(
     (c): c is { country: string; count: number } => c.country !== null,
@@ -596,13 +751,22 @@ function ListingsTable() {
             Create, publish, and feature the opportunities shown on the site.
           </p>
         </div>
-        <Link
-          href="/admin/listings/new"
-          className="inline-flex items-center gap-2 rounded-full bg-[#0B4650] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#062E35]"
-        >
-          <Plus className="h-4 w-4" aria-hidden />
-          New listing
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/admin/listings/import"
+            className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#0B4650] shadow-sm ring-1 ring-[#0B4650]/12 transition-colors hover:bg-[#F9F8F6]"
+          >
+            <Upload className="h-4 w-4" aria-hidden />
+            Import CSV
+          </Link>
+          <Link
+            href="/admin/listings/new"
+            className="inline-flex items-center gap-2 rounded-full bg-[#0B4650] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#062E35]"
+          >
+            <Plus className="h-4 w-4" aria-hidden />
+            New listing
+          </Link>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -844,12 +1008,38 @@ function ListingsTable() {
           {error}
         </div>
       ) : null}
+      {bulkOutcome ? (
+        <BulkResultBanner
+          outcome={bulkOutcome}
+          onDismiss={() => setBulkOutcome(null)}
+        />
+      ) : null}
+      {bulkError ? (
+        <AdminErrorBanner
+          message={bulkError.message}
+          session={bulkError.session}
+          onDismiss={() => setBulkError(null)}
+        />
+      ) : null}
 
       <div className="overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-[#0B4650]/8">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[880px] text-left text-sm xl:min-w-[1120px]">
             <thead>
               <tr className="border-b border-[#0B4650]/8 bg-[#F9F8F6]/70 text-[11px] font-bold uppercase tracking-wider text-[#0B4650]/50">
+                <th scope="col" className="w-10 py-3.5 pl-5 pr-0">
+                  <SelectCheckbox
+                    checked={allOnPageSelected}
+                    indeterminate={selectedOnPage > 0 && !allOnPageSelected}
+                    disabled={pageIds.length === 0 || bulkBusy !== null}
+                    onChange={(on) => toggleAllOnPage(on)}
+                    label={
+                      allOnPageSelected
+                        ? "Deselect all listings on this page"
+                        : "Select all listings on this page"
+                    }
+                  />
+                </th>
                 <th scope="col" className="px-5 py-3.5">Listing</th>
                 <th scope="col" className="px-5 py-3.5">Category</th>
                 <th scope="col" className="px-5 py-3.5">Status</th>
@@ -872,7 +1062,7 @@ function ListingsTable() {
                       key={`skeleton-${i}`}
                       className="border-b border-[#0B4650]/5"
                     >
-                      <td colSpan={9} className="px-5 py-3">
+                      <td colSpan={10} className="px-5 py-3">
                         <div className="h-10 animate-pulse rounded-xl bg-[#0B4650]/5" />
                       </td>
                     </tr>
@@ -881,7 +1071,7 @@ function ListingsTable() {
 
               {!loading && items.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-5 py-14 text-center">
+                  <td colSpan={10} className="px-5 py-14 text-center">
                     <FileText
                       className="mx-auto h-8 w-8 text-[#0B4650]/25"
                       aria-hidden
@@ -943,6 +1133,7 @@ function ListingsTable() {
               {!loading
                 ? items.map((row) => {
                     const busy = busyId === row.id;
+                    const isSelected = selectedIds.has(row.id);
                     const published = row.status === "published";
                     const statusMeta = getListingStatusMeta(row.status);
                     // Submissions awaiting (or refused in) review are moved
@@ -966,8 +1157,21 @@ function ListingsTable() {
                             `/admin/listings/${encodeURIComponent(row.id)}`,
                           );
                         }}
-                        className="cursor-pointer border-b border-[#0B4650]/5 transition-colors last:border-0 hover:bg-[#F9F8F6]/60"
+                        aria-selected={isSelected}
+                        className={`cursor-pointer border-b border-[#0B4650]/5 transition-colors last:border-0 ${
+                          isSelected
+                            ? "bg-[#A3E4D7]/15 hover:bg-[#A3E4D7]/25"
+                            : "hover:bg-[#F9F8F6]/60"
+                        }`}
                       >
+                        <td className="w-10 py-3.5 pl-5 pr-0">
+                          <SelectCheckbox
+                            checked={isSelected}
+                            disabled={bulkBusy !== null}
+                            onChange={(on) => toggleRow(row.id, on)}
+                            label={`Select ${row.title}`}
+                          />
+                        </td>
                         <td className="px-5 py-3.5">
                           <div className="flex items-center gap-3">
                             <ListingThumb
@@ -1164,6 +1368,32 @@ function ListingsTable() {
           </table>
         </div>
       </div>
+
+      {selectedRows.length > 0 ? (
+        <BulkActionBar
+          selected={selectedRows}
+          busy={bulkBusy}
+          onClear={() => setSelectedIds(() => new Set())}
+          onSendForReview={() => setBulkDialog("review")}
+          onDelete={() => setBulkDialog("delete")}
+        />
+      ) : null}
+      {bulkDialog === "delete" && selectedRows.length > 0 ? (
+        <BulkDeleteDialog
+          rows={selectedRows}
+          busy={bulkBusy === "delete"}
+          onCancel={() => setBulkDialog(null)}
+          onConfirm={() => void runBulkDelete()}
+        />
+      ) : null}
+      {bulkDialog === "review" && selectedRows.length > 0 ? (
+        <BulkReviewDialog
+          rows={selectedRows}
+          busy={bulkBusy === "review"}
+          onCancel={() => setBulkDialog(null)}
+          onConfirm={(note) => void runBulkReview(note)}
+        />
+      ) : null}
 
       {total > limit ? (
         <div className="flex items-center justify-between gap-4 text-sm font-semibold text-[#0B4650]">

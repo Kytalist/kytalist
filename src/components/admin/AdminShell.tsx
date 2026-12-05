@@ -82,7 +82,16 @@ export function AdminShell({ children }: { children: ReactNode }) {
         />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <AdminTopBar onOpenMobileNav={() => setMobileNavOpen(true)} />
-          <main className="min-h-0 flex-1 overflow-auto p-6 md:p-8">
+          {/*
+            `relative`: makes <main> the containing block for absolutely
+            positioned descendants (e.g. `sr-only` labels) so they're clipped
+            by its scroll area instead of stretching the document below the
+            h-screen shell. That extra document height let the whole admin
+            slide up into blank space after scrolling to the end of a page.
+            `overscroll-contain`: scrolling past the end never chains to the
+            page behind (no rubber-band of the whole shell either).
+          */}
+          <main className="relative min-h-0 flex-1 overflow-auto overscroll-contain p-6 md:p-8">
             {children}
           </main>
         </div>

@@ -40,8 +40,14 @@ export type ListingsFilters = {
   grade: string[];
   /** Legacy region filter (still parsed from old links). */
   region: string;
-  /** URL `scope`: `local` | `international`; absent = `all`. */
+  /**
+   * URL `scope`: `all` | `local` | `international`. With no location in the
+   * URL (no scope, country or region) the default is `local`: the
+   * visitor's own country, as chosen in the header.
+   */
   scope: ListingScope;
+  /** True when `scope` is `local` only because the URL named no location. */
+  scopeDefaulted?: boolean;
   /** URL `country`: explicit ISO-2 filter (uppercase), or undefined. */
   country?: string | undefined;
   q: string;
@@ -99,13 +105,19 @@ export function parseListingsFilters(raw: RawSearchParams): ListingsFilters {
   const region =
     regionRaw && regionRaw !== "All regions" ? regionRaw : "All regions";
 
+  const country = normalizeCountryCode(pickString(raw["country"])) ?? undefined;
+
+  // No location in the URL → default to the visitor's country ("Near me").
+  // "All locations" is the explicit `scope=all`; links that name a country
+  // or a legacy region keep exactly that filter.
   const scopeRaw = pickString(raw["scope"])?.trim().toLowerCase();
-  const scope =
+  const explicitScope =
     scopeRaw && SCOPE_VALUES.has(scopeRaw as ListingScope)
       ? (scopeRaw as ListingScope)
-      : "all";
-
-  const country = normalizeCountryCode(pickString(raw["country"])) ?? undefined;
+      : undefined;
+  const namesLocation = Boolean(country) || region !== "All regions";
+  const scopeDefaulted = !explicitScope && !namesLocation;
+  const scope: ListingScope = explicitScope ?? (scopeDefaulted ? "local" : "all");
 
   const q = pickString(raw["q"])?.trim() ?? "";
 
@@ -117,7 +129,18 @@ export function parseListingsFilters(raw: RawSearchParams): ListingsFilters {
 
   const past = pickString(raw["past"]) === "true";
 
-  return { type, cost, grade, region, scope, country, q, sort, past };
+  return {
+    type,
+    cost,
+    grade,
+    region,
+    scope,
+    ...(scopeDefaulted ? { scopeDefaulted: true } : {}),
+    country,
+    q,
+    sort,
+    past,
+  };
 }
 
 export type FiltersToListParamsExtra = Pick<
@@ -163,7 +186,12 @@ export function filtersToQuery(
   if (filters.cost.length) out["cost"] = filters.cost.join(",");
   if (filters.grade.length) out["grade"] = filters.grade.join(",");
   if (filters.region !== "All regions") out["region"] = filters.region;
-  if (filters.scope && filters.scope !== "all") out["scope"] = filters.scope;
+  // `local` is the default, so it needs no param. `all` must be written out,
+  // or reloading the URL would fall back to the local default. With a
+  // country/region in the URL, scope doesn't apply and is left out.
+  const namesLocation = Boolean(filters.country) || filters.region !== "All regions";
+  if (filters.scope === "international") out["scope"] = "international";
+  else if (filters.scope === "all" && !namesLocation) out["scope"] = "all";
   if (filters.country) out["country"] = filters.country;
   if (filters.q) out["q"] = filters.q;
   if (filters.sort !== "deadline") out["sort"] = filters.sort;
@@ -177,7 +205,8 @@ export function countActiveFilters(filters: ListingsFilters): number {
   if (filters.cost.length) n++;
   if (filters.grade.length) n++;
   if (filters.region !== "All regions") n++;
-  if (filters.scope && filters.scope !== "all") n++;
+  // "Near me" is the default view, not a filter the visitor added.
+  if (filters.scope === "international") n++;
   if (filters.country) n++;
   if (filters.q.trim()) n++;
   return n;

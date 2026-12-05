@@ -16,6 +16,7 @@ import {
   filtersToQuery,
   type ListingsFilters,
 } from "@/lib/api/searchParams";
+import { countryFlag, countryName } from "@/lib/countries";
 import type { Listing } from "@/lib/api/types";
 import {
   defaultListingFilterOptions,
@@ -32,6 +33,11 @@ type Props = {
   /** Show the location chips (All / Near me / International / countries). */
   showRegionFilter?: boolean;
   loadFailed?: boolean;
+  /**
+   * The visitor's country had nothing here, so the page fell back from the
+   * default "Near me" view to all locations; show a short note.
+   */
+  localFallback?: boolean;
 };
 
 export function ListingGrid({
@@ -42,6 +48,7 @@ export function ListingGrid({
   filterOptions = defaultListingFilterOptions,
   showRegionFilter = true,
   loadFailed = false,
+  localFallback = false,
 }: Props) {
   const router = useRouter();
   const [location, setLocation] = useState<string>(() =>
@@ -123,6 +130,21 @@ export function ListingGrid({
             </span>
           ) : null}
         </div>
+      ) : null}
+
+      {localFallback ? (
+        <p
+          role="status"
+          className="flex items-start gap-2.5 rounded-2xl bg-[#FFE4C4]/55 px-4 py-3 text-sm font-semibold text-[#8A4B2C] ring-1 ring-[#F28F6B]/25"
+        >
+          <span aria-hidden className="text-base leading-none">
+            {countryFlag(viewerCountry)}
+          </span>
+          <span>
+            No events in {countryName(viewerCountry)} here yet, so you&rsquo;re
+            seeing all locations.
+          </span>
+        </p>
       ) : null}
 
       {loadFailed ? (

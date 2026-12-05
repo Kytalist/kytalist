@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { FileSpreadsheet } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -257,6 +258,8 @@ export function ListingForm({ listingId }: Props) {
   }>({ sourceUrl: null, submittedAt: null, reviewNote: null });
   const [attribution, setAttribution] =
     useState<ListingAttributionData | null>(null);
+  /** The CSV import that created this listing, if any. */
+  const [importId, setImportId] = useState<string | null>(null);
   const viewerRole = useAdminRole();
   const viewer = useAdminViewer();
   const isAdmin = viewerRole === "admin";
@@ -272,6 +275,7 @@ export function ListingForm({ listingId }: Props) {
 
   /** Mirrors server-owned fields (status, review, attribution) into state. */
   function applyServerListing(L: AdminListing) {
+    setImportId(L.importId ?? null);
     setStatus(L.status);
     setLoadedStatus(L.status);
     setSubmission({
@@ -864,6 +868,18 @@ export function ListingForm({ listingId }: Props) {
         >
           {notice}
         </div>
+      ) : null}
+
+      {!isNew && importId ? (
+        <p className="flex items-center gap-1.5 text-xs font-semibold text-[#0B4650]/60">
+          <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden />
+          <Link
+            href={`/admin/listings/import/history/${encodeURIComponent(importId)}`}
+            className="underline-offset-2 hover:text-[#0B4650] hover:underline"
+          >
+            Imported from CSV
+          </Link>
+        </p>
       ) : null}
 
       {!isNew && attribution ? <ListingAttribution item={attribution} /> : null}

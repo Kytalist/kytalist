@@ -36,6 +36,8 @@ export type AdminListing = Omit<Listing, "eventStartAt" | "eventEndAt"> & {
   /** Who last moved it into review (Pending → In review). */
   sentForReviewAt?: string | null;
   sentForReviewBy?: ReviewPerson | null;
+  /** The CSV import that created it (null/missing = not imported). */
+  importId?: string | null;
 };
 
 export type ReviewPerson = {
@@ -277,4 +279,145 @@ export type AiTeamUsageRow = {
   keyLast4: string | null;
   totalRequests: number;
   byModel: { model: string; requests: number; rpd: number | null }[];
+};
+
+/* ---------- CSV import ---------- */
+
+export type ImportRowStatus = "ok" | "warning" | "error" | "duplicate";
+
+/** Normalized values a CSV row will be saved with. */
+export type ImportListingPreview = {
+  title: string;
+  org: string;
+  location: string;
+  /** ISO-2 code, or null for online. */
+  country: string | null;
+  category: string;
+  types: string[];
+  eventStartAt: string | null;
+  eventEndAt: string | null;
+  deadline: string | null;
+  deadlineAt: string | null;
+  eventUrl: string | null;
+  image: string;
+  cost: string | null;
+  grades: string[];
+};
+
+export type ImportPreviewRow = {
+  /** 1-based CSV line number (header = 1). */
+  line: number;
+  status: ImportRowStatus;
+  errors: string[];
+  warnings: string[];
+  /** Null for error rows. */
+  listing: ImportListingPreview | null;
+  /** Trimmed raw cells, present on every row (useful when `listing` is null). */
+  raw?: { title?: string; org?: string; location?: string };
+  /**
+   * Existing listing: `{ id, title }`. Earlier row in the same file:
+   * `{ id: "", title, line }` (no listing to link to yet).
+   */
+  duplicateOf?: { id: string; title: string; line?: number };
+};
+
+export type ImportPreviewResult = {
+  rows: ImportPreviewRow[];
+  summary: {
+    total: number;
+    ok: number;
+    warning: number;
+    error: number;
+    duplicate: number;
+  };
+  ignoredColumns: string[];
+};
+
+export type ImportCommitStatus = "draft" | "pending_review";
+
+export type ImportCommitRequest = {
+  csv: string;
+  status: ImportCommitStatus;
+  skipDuplicates: boolean;
+  /** Original file name, recorded in the import history. */
+  fileName?: string;
+};
+
+export type ImportCommitResult = {
+  created: { line: number; id: string; title: string }[];
+  skipped: { line: number; reason: string }[];
+  /** History record id; null when nothing was created (nothing recorded). */
+  importId?: string | null;
+};
+
+/* ---------- CSV import history ---------- */
+
+/** One committed import, as listed in `/admin/listings/imports`. */
+export type ListingImportSummary = {
+  id: string;
+  createdAt: string;
+  fileName: string;
+  /** Bytes. */
+  fileSize: number;
+  status: ImportCommitStatus;
+  skipDuplicates: boolean;
+  totalRows: number;
+  createdCount: number;
+  skippedCount: number;
+  warningCount: number;
+  errorCount: number;
+  duplicateCount: number;
+  /** Null if the user who ran it was deleted. */
+  actor: ReviewPerson | null;
+};
+
+export type ListingImportDetail = ListingImportSummary & {
+  result: {
+    created: { line: number; id: string; title: string }[];
+    skipped: { line: number; reason: string }[];
+  };
+  /** Current state of listings still linked to the import (deleted ones absent). */
+  listings: {
+    id: string;
+    title: string;
+    status: AdminListingStatus;
+    country: string | null;
+    createdAt: string;
+  }[];
+};
+
+/* ---------- Bulk listing actions ---------- */
+
+/** Failure codes the bulk endpoints report per listing. */
+export type BulkListingFailureCode =
+  | "NOT_FOUND"
+  | "INVALID_STATUS"
+  | "INCOMPLETE_LISTING"
+  | "LISTING_HAS_APPLICATIONS"
+  | "FORBIDDEN_PUBLISH"
+  | (string & {});
+
+export type BulkListingFailure = {
+  id: string;
+  /** Null when the listing no longer exists. */
+  title: string | null;
+  code: BulkListingFailureCode;
+  reason: string;
+};
+
+/** `POST /admin/listings/bulk/delete` → `data`. */
+export type BulkDeleteListingsResult = {
+  succeeded: { id: string; title: string }[];
+  failed: BulkListingFailure[];
+};
+
+/** `POST /admin/listings/bulk/send-for-review` → `data`. */
+export type BulkSendForReviewResult = {
+  succeeded: {
+    id: string;
+    title: string;
+    /** "published" when the owner has auto-approve on. */
+    status: "pending_review" | "published";
+  }[];
+  failed: BulkListingFailure[];
 };

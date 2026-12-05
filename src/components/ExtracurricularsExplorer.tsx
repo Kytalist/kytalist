@@ -44,6 +44,11 @@ type Props = {
   /** Visitor's ISO-2 country: labels "Near me" and drives card chips. */
   viewerCountry: string;
   loadFailed?: boolean;
+  /**
+   * The visitor's country had nothing here, so the page fell back from the
+   * default "Near me" view to all locations; show a short note.
+   */
+  localFallback?: boolean;
 };
 
 type ActiveFilter = {
@@ -69,6 +74,7 @@ export function ExtracurricularsExplorer({
   filterOptions = defaultListingFilterOptions,
   viewerCountry,
   loadFailed = false,
+  localFallback = false,
 }: Props) {
   const router = useRouter();
 
@@ -217,6 +223,15 @@ export function ExtracurricularsExplorer({
               <span className="rounded-full bg-[#F28F6B]/18 px-3 py-1.5 text-[#8C3F24]">
                 {activeFilterCount} active{" "}
                 {activeFilterCount === 1 ? "filter" : "filters"}
+              </span>
+            ) : filters.scope === "local" ? (
+              // "Near me" is the default view, so it isn't counted as a
+              // filter, but the header mustn't claim "Showing everything".
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#A3E4D7]/28 px-3 py-1.5 text-[#0B4650]">
+                <span aria-hidden className="leading-none">
+                  {countryFlag(viewerCountry)}
+                </span>
+                Events in {countryName(viewerCountry)}
               </span>
             ) : !filters.past ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[#A3E4D7]/28 px-3 py-1.5 text-[#0B4650]">
@@ -430,6 +445,21 @@ export function ExtracurricularsExplorer({
           ) : null}
         </div>
       </section>
+
+      {localFallback ? (
+        <p
+          role="status"
+          className="flex items-start gap-2.5 rounded-2xl bg-[#FFE4C4]/55 px-4 py-3 text-sm font-semibold text-[#8A4B2C] ring-1 ring-[#F28F6B]/25"
+        >
+          <span aria-hidden className="text-base leading-none">
+            {countryFlag(viewerCountry)}
+          </span>
+          <span>
+            No events in {countryName(viewerCountry)} here yet, so you&rsquo;re
+            seeing all locations.
+          </span>
+        </p>
+      ) : null}
 
       {loadFailed ? (
         <div className="rounded-3xl border border-white/85 bg-white/74 p-10 text-center backdrop-blur-xl sm:p-12">

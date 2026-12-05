@@ -1,11 +1,10 @@
 import { ListingGrid } from "@/components/ListingGrid";
 import { MeshBackground } from "@/components/MeshBackground";
 import { PageHero } from "@/components/PageHero";
-import { getListings } from "@/lib/api/listings";
+import { loadListingsWithLocalDefault } from "@/lib/api/listingsPage";
 import { getMeta } from "@/lib/api/meta";
 import { safeFetch } from "@/lib/api/safeFetch";
 import {
-  filtersToListParams,
   parseListingsFilters,
   type RawSearchParams,
 } from "@/lib/api/searchParams";
@@ -22,13 +21,9 @@ export default async function CampsPage({ searchParams }: Props) {
     searchParams,
     getViewerCountry(),
   ]);
-  const filters = parseListingsFilters(raw);
-  const params = filtersToListParams(filters, "academic", {
-    limit: 200,
-    viewerCountry,
-  });
-  const [result, metaResult] = await Promise.all([
-    safeFetch(() => getListings(params), "academic"),
+  const parsed = parseListingsFilters(raw);
+  const [{ result, filters, localFallback }, metaResult] = await Promise.all([
+    loadListingsWithLocalDefault(parsed, "academic", viewerCountry, "academic"),
     safeFetch(() => getMeta(), "meta"),
   ]);
   const items = result.ok ? result.data.data : [];
@@ -54,6 +49,7 @@ export default async function CampsPage({ searchParams }: Props) {
           viewerCountry={viewerCountry}
           filterOptions={filterOptions}
           loadFailed={!result.ok}
+          localFallback={localFallback}
         />
       </main>
     </div>

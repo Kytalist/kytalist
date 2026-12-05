@@ -1,11 +1,10 @@
 import { ExtracurricularsExplorer } from "@/components/ExtracurricularsExplorer";
 import { MeshBackground } from "@/components/MeshBackground";
 import { PageHero } from "@/components/PageHero";
-import { getListings } from "@/lib/api/listings";
+import { loadListingsWithLocalDefault } from "@/lib/api/listingsPage";
 import { getMeta } from "@/lib/api/meta";
 import { safeFetch } from "@/lib/api/safeFetch";
 import {
-  filtersToListParams,
   parseListingsFilters,
   type RawSearchParams,
 } from "@/lib/api/searchParams";
@@ -20,13 +19,9 @@ export default async function CompetitionPage({ searchParams }: Props) {
     searchParams,
     getViewerCountry(),
   ]);
-  const filters = parseListingsFilters(raw);
-  const params = filtersToListParams(filters, "competition", {
-    limit: 500,
-    viewerCountry,
-  });
-  const [result, metaResult] = await Promise.all([
-    safeFetch(() => getListings(params), "competition"),
+  const parsed = parseListingsFilters(raw);
+  const [{ result, filters, localFallback }, metaResult] = await Promise.all([
+    loadListingsWithLocalDefault(parsed, "competition", viewerCountry, "competition", 500),
     safeFetch(() => getMeta(), "meta"),
   ]);
   const items = result.ok ? result.data.data : [];
@@ -55,6 +50,7 @@ export default async function CompetitionPage({ searchParams }: Props) {
           filterOptions={filterOptions}
           viewerCountry={viewerCountry}
           loadFailed={!result.ok}
+          localFallback={localFallback}
         />
       </main>
     </div>

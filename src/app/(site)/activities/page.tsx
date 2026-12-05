@@ -1,7 +1,6 @@
 import { ExtracurricularsExplorer } from "@/components/ExtracurricularsExplorer";
 import { MeshBackground } from "@/components/MeshBackground";
 import { getListings } from "@/lib/api/listings";
-import type { ExtracurricularType } from "@/lib/api/types";
 import { getMeta } from "@/lib/api/meta";
 import { safeFetch } from "@/lib/api/safeFetch";
 import {
@@ -13,12 +12,6 @@ import { mergeListingFilterOptions } from "@/lib/data";
 import { getViewerCountry } from "@/lib/viewerCountry";
 
 
-/**
- * TechContest listings are auto-synced programming contests and belong to the
- * Competition section. Keep them out of the catch-all activities catalog.
- */
-const HIDDEN_TYPE = "TechContest" as const;
-
 type Props = {
   searchParams: Promise<RawSearchParams>;
 };
@@ -28,13 +21,7 @@ export default async function ActivitiesPage({ searchParams }: Props) {
     searchParams,
     getViewerCountry(),
   ]);
-  const parsed = parseListingsFilters(raw);
-  // A stale `?type=TechContest` link has nothing to show here; fall back to the
-  // unfiltered catalog instead of rendering a dead filter chip.
-  const filters =
-    parsed.type.includes(HIDDEN_TYPE as ExtracurricularType)
-      ? { ...parsed, type: [] }
-      : parsed;
+  const filters = parseListingsFilters(raw);
   const params = filtersToListParams(filters, "all", {
     limit: 200,
     viewerCountry,
@@ -44,20 +31,12 @@ export default async function ActivitiesPage({ searchParams }: Props) {
     safeFetch(() => getListings(params), "activities"),
     safeFetch(() => getMeta(), "meta"),
   ]);
-  const fetched = result.ok ? result.data.data : [];
-  const items = fetched.filter((item) => !item.types?.includes(HIDDEN_TYPE));
-  const hidden = fetched.length - items.length;
-  const total = result.ok ? Math.max(0, result.data.meta.total - hidden) : 0;
-  const mergedOptions = mergeListingFilterOptions(
+  const items = result.ok ? result.data.data : [];
+  const total = result.ok ? result.data.meta.total : 0;
+  const filterOptions = mergeListingFilterOptions(
     metaResult.ok ? metaResult.data : null,
     items,
   );
-  const filterOptions = {
-    ...mergedOptions,
-    extracurricularTypes: mergedOptions.extracurricularTypes.filter(
-      (type) => type !== HIDDEN_TYPE,
-    ),
-  };
 
   return (
     <div className="relative min-h-screen bg-[#F9F8F6]">

@@ -262,7 +262,8 @@ export function ListingForm({ listingId }: Props) {
   const [importId, setImportId] = useState<string | null>(null);
   const viewerRole = useAdminRole();
   const viewer = useAdminViewer();
-  const isAdmin = viewerRole === "admin";
+  // Admins and staff both review and publish events.
+  const canPublish = viewerRole === "admin" || viewerRole === "staff";
   const autoApprove = Boolean(viewer?.autoApproveSubmissions);
   const inReview =
     loadedStatus === "pending_review" || loadedStatus === "rejected";
@@ -270,8 +271,8 @@ export function ListingForm({ listingId }: Props) {
   const canSendForReview = isNew
     ? status === "draft"
     : loadedStatus === "draft" || loadedStatus === "rejected";
-  // Staff may edit anything that is not live; published is admin-only.
-  const staffLocked = !isAdmin && loadedStatus === "published";
+  // Only roles that can't publish are locked out of live listings (none reach the panel today).
+  const staffLocked = !canPublish && loadedStatus === "published";
 
   /** Mirrors server-owned fields (status, review, attribution) into state. */
   function applyServerListing(L: AdminListing) {
@@ -892,7 +893,7 @@ export function ListingForm({ listingId }: Props) {
           sourceUrl={submission.sourceUrl}
           submittedAt={submission.submittedAt}
           reviewNote={submission.reviewNote}
-          canReview={viewerRole === "admin"}
+          canReview={canPublish}
           disabled={saving}
           onBeforeApprove={async () => {
             // Save pending edits first so they go live with the approval.
@@ -927,10 +928,10 @@ export function ListingForm({ listingId }: Props) {
                   onChange={(e) =>
                     setStatus(e.target.value as AdminListing["status"])
                   }
-                  // Only admins set status directly; staff use "Send for review".
-                  disabled={!isAdmin}
+                  // Admins and staff set status directly; others use "Send for review".
+                  disabled={!canPublish}
                   title={
-                    !isAdmin
+                    !canPublish
                       ? "Use “Send for review” to move this listing forward"
                       : undefined
                   }
@@ -939,7 +940,7 @@ export function ListingForm({ listingId }: Props) {
                   <option value="draft">
                     {getListingStatusMeta("draft").label}
                   </option>
-                  {isAdmin || loadedStatus === "published" ? (
+                  {canPublish || loadedStatus === "published" ? (
                     <option value="published">
                       {getListingStatusMeta("published").label}
                     </option>
@@ -1615,9 +1616,9 @@ export function ListingForm({ listingId }: Props) {
             </button>
             {!isNew ? (
               <>
-                {/* Staff never publish directly; auto-approved users already
+                {/* Admins and staff publish directly; auto-approved users already
                     get "Publish" from the send-for-review button. */}
-                {isAdmin && !inReview && !(canSendForReview && autoApprove) ? (
+                {canPublish && !inReview && !(canSendForReview && autoApprove) ? (
                 <>
                 <button
                   type="button"

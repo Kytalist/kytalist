@@ -8,6 +8,7 @@ import {
   AlertCircle,
   Archive,
   CheckCircle2,
+  ClipboardCheck,
   Eye,
   EyeOff,
   FileText,
@@ -53,6 +54,11 @@ import {
 } from "@/lib/admin/listingStatus";
 import { listingCountsOf } from "@/lib/admin/contributors";
 import {
+  parseReviewAction,
+  reviewCountsOf,
+  reviewedByLabel,
+} from "@/lib/admin/reviewers";
+import {
   adminApproveSubmission,
   adminBulkDeleteListings,
   adminBulkSendForReview,
@@ -66,6 +72,7 @@ import type {
   AdminUser,
   BulkListingFailure,
   ListingCountryCount,
+  ReviewPerson,
 } from "@/lib/api/adminTypes";
 import { ApiError } from "@/lib/api/client";
 import { getSupabaseAccessToken } from "@/lib/supabase/client";
@@ -265,6 +272,8 @@ function ListingsTable() {
   const viewerRole = useAdminRole();
   const viewer = useAdminViewer();
   const isAdmin = viewerRole === "admin";
+  // Admins and staff both review and publish events.
+  const canPublish = viewerRole === "admin" || viewerRole === "staff";
   const router = useRouter();
   const searchParams = useSearchParams();
   // Filters live in the URL so they survive reloads, back/forward and links
@@ -280,6 +289,15 @@ function ListingsTable() {
       : (normalizeCountryCode(rawCountry) ?? "");
   const mineParam = searchParams.get("mine");
   const addedByParam = searchParams.get("addedBy")?.trim() ?? "";
+  // Whose reviews (audit log): "" (no filter), "me", or a user id. Admins and
+  // staff alike; the viewer's own id is shown as "me".
+  const reviewedByParam = searchParams.get("reviewedBy")?.trim() ?? "";
+  const reviewedBy =
+    viewer && reviewedByParam === viewer.id ? "me" : reviewedByParam;
+  // Only meaningful with `reviewedBy`; "" = approved, rejected or published.
+  const reviewAction = reviewedBy
+    ? parseReviewAction(searchParams.get("reviewAction"))
+    : "";
   // Whose listings: "" (anyone), "me", or a user id.
   // - Staff: the Mine/All toggle (`mine`), Mine by default; `addedBy` is ignored.
   // - Admins: the "Added by" select (`addedBy`); `mine=1` from older links
@@ -289,8 +307,10 @@ function ListingsTable() {
     const raw = addedByParam || (mineParam === "1" ? "me" : "");
     addedBy = viewer && raw === viewer.id ? "me" : raw;
   } else {
+    // Mine by default, except when following a "reviewed by" link: those
+    // listings were mostly added by other people.
     const mineOn =
-      mineParam === "1" ? true : mineParam === "0" ? false : true;
+      mineParam === "1" ? true : mineParam === "0" ? false : !reviewedBy;
     addedBy = mineOn ? "me" : "";
   }
   const mine = addedBy === "me";
@@ -311,7 +331,7 @@ function ListingsTable() {
     rejected: 0,
   });
   // Pagination resets whenever the filter set changes.
-  const filterKey = `${status}|${category}|${country}|${q}|${addedBy}`;
+  const filterKey = `${status}|${category}|${country}|${q}|${addedBy}|${reviewedBy}|${reviewAction}`;
   const [page, setPage] = useState({ key: filterKey, offset: 0 });
   const offset = page.key === filterKey ? page.offset : 0;
   const setOffset = (next: number | ((o: number) => number)) =>
@@ -397,6 +417,8 @@ function ListingsTable() {
         ...(country ? { country } : {}),
         ...(q ? { q } : {}),
         ...(addedBy ? { addedBy } : {}),
+        ...(reviewedBy ? { reviewedBy } : {}),
+        ...(reviewAction ? { reviewAction } : {}),
         limit,
         offset,
       });
@@ -412,12 +434,16 @@ function ListingsTable() {
     } finally {
       setLoading(false);
     }
-  }, [status, category, country, q, addedBy, offset]);
+  }, [status, category, country, q, addedBy, reviewedBy, reviewAction, offset]);
 
   const loadCounts = useCallback(async () => {
     try {
       const token = await getSupabaseAccessToken();
-      const scope = addedBy ? { addedBy } : {};
+      const scope = {
+        ...(addedBy ? { addedBy } : {}),
+        ...(reviewedBy ? { reviewedBy } : {}),
+        ...(reviewAction ? { reviewAction } : {}),
+      };
       const [all, published, draft, pending, rejected] = await Promise.all([
         adminListListings(token, { ...scope, limit: 1 }),
         adminListListings(token, { ...scope, status: "published", limit: 1 }),
@@ -439,7 +465,7 @@ function ListingsTable() {
     } catch {
       // Counts are decorative; a failure here should not block the table.
     }
-  }, [addedBy]);
+  }, [addedBy, reviewedBy, reviewAction]);
 
   useEffect(() => {
     load();
@@ -486,6 +512,35 @@ function ListingsTable() {
     };
   }, [isAdmin]);
 
+  // Admins: names for a "reviewed by" id that isn't a contributor (staff can't
+  // list users; they fall back to names on the loaded rows).
+  const reviewedByOther = reviewedBy !== "" && reviewedBy !== "me";
+  const [reviewers, setReviewers] = useState<AdminUser[]>([]);
+  useEffect(() => {
+    if (!isAdmin || !reviewedByOther) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getSupabaseAccessToken();
+        const res = await adminListUsers(token, {
+          reviewers: 1,
+          sort: "reviewed",
+          limit: 200,
+        });
+        if (!cancelled) {
+          setReviewers(
+            res.data.filter((u) => u.role !== "user" || reviewCountsOf(u)),
+          );
+        }
+      } catch {
+        // The chip falls back to a generic name.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, reviewedByOther]);
+
   const otherContributors = contributors.filter((u) => u.id !== viewer?.id);
   // Name for the "Added by" chip: from the contributor list, else from a
   // loaded row, else a generic label (e.g. an id typed into the URL).
@@ -499,6 +554,29 @@ function ListingsTable() {
     : otherUser
       ? (personName(selectedPerson) ?? "Selected user")
       : null;
+
+  // Name for the "Reviewed by" chip, same fallbacks as "Added by".
+  const reviewerPerson: ReviewPerson | null = reviewedByOther
+    ? (reviewers.find((u) => u.id === reviewedBy) ??
+      contributors.find((u) => u.id === reviewedBy) ??
+      items
+        .flatMap((row) => [row.reviewedBy, row.sentForReviewBy, row.addedBy])
+        .find((p) => p?.id === reviewedBy) ??
+      null)
+    : null;
+  const reviewerName =
+    reviewedBy === "me"
+      ? "me"
+      : reviewedByOther
+        ? (personName(reviewerPerson) ?? "Selected user")
+        : null;
+  const reviewedByText = reviewerName
+    ? `${reviewedByLabel(reviewAction)} ${reviewerName}`
+    : null;
+
+  function clearReviewedBy() {
+    updateQuery({ reviewedBy: null, reviewAction: null });
+  }
 
   function setAddedBy(value: string) {
     updateQuery({ addedBy: value || null, mine: null });
@@ -698,11 +776,13 @@ function ListingsTable() {
   const stats = [
     {
       status: "",
-      label: mine
-        ? "Added by me"
-        : otherUser
-          ? `Added by ${addedByName}`
-          : "Total",
+      label: reviewedByText
+        ? reviewedByText
+        : mine
+          ? "Added by me"
+          : otherUser
+            ? `Added by ${addedByName}`
+            : "Total",
       value: counts.total,
       icon: FileText,
       tint: "bg-[#0B4650] text-white",
@@ -966,26 +1046,48 @@ function ListingsTable() {
             </button>
           ) : null}
         </div>
-        {isAdmin && addedByName ? (
+        {(isAdmin && addedByName) || reviewedByText ? (
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-[#0B4650]/8 py-1 pl-3 pr-1 text-xs font-semibold text-[#0B4650]">
-              <UserRound className="h-3.5 w-3.5 shrink-0" aria-hidden />
-              <span
-                className="truncate"
-                title={selectedPerson?.email ?? undefined}
-              >
-                Added by: {addedByName}
+            {isAdmin && addedByName ? (
+              <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-[#0B4650]/8 py-1 pl-3 pr-1 text-xs font-semibold text-[#0B4650]">
+                <UserRound className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span
+                  className="truncate"
+                  title={selectedPerson?.email ?? undefined}
+                >
+                  Added by: {addedByName}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAddedBy("")}
+                  aria-label="Remove the Added by filter"
+                  title="Remove filter"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#0B4650]/60 transition-colors hover:bg-[#0B4650]/10 hover:text-[#0B4650]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden />
+                </button>
               </span>
-              <button
-                type="button"
-                onClick={() => setAddedBy("")}
-                aria-label="Remove the Added by filter"
-                title="Remove filter"
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#0B4650]/60 transition-colors hover:bg-[#0B4650]/10 hover:text-[#0B4650]"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden />
-              </button>
-            </span>
+            ) : null}
+            {reviewedByText ? (
+              <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-[#0B4650]/8 py-1 pl-3 pr-1 text-xs font-semibold text-[#0B4650]">
+                <ClipboardCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span
+                  className="truncate"
+                  title={reviewerPerson?.email ?? undefined}
+                >
+                  {reviewedByText}
+                </span>
+                <button
+                  type="button"
+                  onClick={clearReviewedBy}
+                  aria-label={`Remove the ${reviewedByLabel(reviewAction)} filter`}
+                  title="Remove filter"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#0B4650]/60 transition-colors hover:bg-[#0B4650]/10 hover:text-[#0B4650]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden />
+                </button>
+              </span>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -1079,7 +1181,9 @@ function ListingsTable() {
                     <p className="mt-3 text-sm font-semibold text-[#0B4650]/70">
                       {filtersActive
                         ? "No listings match these filters."
-                        : mine
+                        : reviewedByText
+                          ? `No listings ${reviewedByText.charAt(0).toLowerCase()}${reviewedByText.slice(1)}${mine ? " that you added" : otherUser ? ` that ${addedByName} added` : ""}.`
+                          : mine
                           ? "You haven't added any listings yet."
                           : otherUser
                             ? `${addedByName} hasn't added any listings yet.`
@@ -1088,7 +1192,9 @@ function ListingsTable() {
                     <p className="mt-1 text-xs text-[#0B4650]/50">
                       {filtersActive
                         ? "Try a different search or clear the filters."
-                        : mine
+                        : reviewedByText
+                          ? "Approvals, rejections and publishes show up here."
+                          : mine
                           ? "Listings you create or submit from the extension show up here."
                           : otherUser
                             ? "Listings they create or submit from the extension show up here."
@@ -1104,13 +1210,17 @@ function ListingsTable() {
                       </button>
                     ) : (
                       <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                      {mine || otherUser ? (
+                      {mine || otherUser || reviewedBy ? (
                         <button
                           type="button"
                           onClick={() =>
-                            isAdmin
-                              ? setAddedBy("")
-                              : updateQuery({ mine: "0" })
+                            updateQuery({
+                              reviewedBy: null,
+                              reviewAction: null,
+                              ...(isAdmin
+                                ? { addedBy: null, mine: null }
+                                : { mine: "0" }),
+                            })
                           }
                           className="rounded-full bg-[#0B4650]/8 px-4 py-2 text-xs font-semibold text-[#0B4650] transition-colors hover:bg-[#0B4650]/12"
                         >
@@ -1319,7 +1429,7 @@ function ListingsTable() {
                         <td className="px-5 py-3.5">
                           <div className="flex items-center justify-end gap-1">
                             {row.status === "pending_review" &&
-                            viewerRole === "admin" ? (
+                            canPublish ? (
                               <button
                                 type="button"
                                 disabled={busy}
@@ -1333,7 +1443,7 @@ function ListingsTable() {
                                 Approve
                               </button>
                             ) : null}
-                            {!inReview && viewerRole === "admin" ? (
+                            {!inReview && canPublish ? (
                             <button
                               type="button"
                               disabled={busy}

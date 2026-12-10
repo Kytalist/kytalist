@@ -8,6 +8,7 @@ import {
   BadgeCheck,
   CheckCircle2,
   ChevronLeft,
+  ClipboardCheck,
   FilePlus2,
   ChevronRight,
   Eye,
@@ -30,6 +31,7 @@ import {
   adminUpdateUser,
 } from "@/lib/api/adminApi";
 import { ContributionChips } from "@/components/admin/ContributionChips";
+import { ReviewChips } from "@/components/admin/ReviewChips";
 import { Switch } from "@/components/admin/Switch";
 import { formatShortDate } from "@/lib/admin/attribution";
 import {
@@ -37,6 +39,11 @@ import {
   listingCountsOf,
 } from "@/lib/admin/contributors";
 import { formatAdminDateTime } from "@/lib/admin/listingStatus";
+import {
+  publishedTitle,
+  reviewCountsOf,
+  reviewedByListingsHref,
+} from "@/lib/admin/reviewers";
 import type { AdminUser, AdminUserRole } from "@/lib/api/adminTypes";
 import { ApiError } from "@/lib/api/client";
 import { getSupabaseAccessToken } from "@/lib/supabase/client";
@@ -68,6 +75,7 @@ const roleFilters: { value: string; label: string }[] = [
 const sortOptions: { value: string; label: string }[] = [
   { value: "", label: "Newest" },
   { value: "added", label: "Most added" },
+  { value: "reviewed", label: "Most reviewed" },
 ];
 
 const inputClass =
@@ -133,6 +141,67 @@ function ContributionsCell({ row }: { row: AdminUser }) {
   );
 }
 
+/**
+ * Review & publish actions this user took (from the audit log): totals,
+ * per-action chips, the last 30 days and their latest review. Every number
+ * links to the listings page filtered to them. Renders "—" when the API does
+ * not send counts (older builds).
+ */
+function ReviewsCell({ row }: { row: AdminUser }) {
+  const c = reviewCountsOf(row);
+  if (!c) {
+    return <span className="text-xs font-medium text-[#0B4650]/40">—</span>;
+  }
+  if (c.reviewed === 0 && c.published === 0) {
+    return (
+      <span className="text-xs font-medium text-[#0B4650]/45">No reviews</span>
+    );
+  }
+  const last = formatShortDate(c.lastReviewedAt);
+  const recent = c.last30Days.reviewed + c.last30Days.published;
+  return (
+    <div className="min-w-[220px] space-y-1.5">
+      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-sm font-bold text-[#0B4650]">
+        <Link
+          href={reviewedByListingsHref(row.id)}
+          className="hover:underline focus-visible:outline-2 focus-visible:outline-[#0B4650]"
+        >
+          {c.reviewed} reviewed
+        </Link>
+        <span aria-hidden className="text-[#0B4650]/35">
+          ·
+        </span>
+        <Link
+          href={reviewedByListingsHref(row.id, "published")}
+          title={publishedTitle(c)}
+          className="hover:underline focus-visible:outline-2 focus-visible:outline-[#0B4650]"
+        >
+          {c.published} published
+        </Link>
+      </div>
+      <ReviewChips counts={c} userId={row.id} />
+      {recent > 0 || last ? (
+        <p className="text-[11px] font-medium text-[#0B4650]/50">
+          {recent > 0 ? (
+            <span
+              title={`Last 30 days: ${c.last30Days.reviewed} reviewed, ${c.last30Days.published} published`}
+            >
+              {c.last30Days.reviewed} reviewed · {c.last30Days.published}{" "}
+              published in 30 days
+            </span>
+          ) : null}
+          {recent > 0 && last ? " · " : null}
+          {last ? (
+            <span title={formatAdminDateTime(c.lastReviewedAt) ?? undefined}>
+              Last {last}
+            </span>
+          ) : null}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export default function AdminUsersPage() {
   return (
     <Suspense
@@ -152,13 +221,14 @@ function UsersTable() {
   const role = pickValue(searchParams.get("role"), roleFilters);
   const q = searchParams.get("q")?.trim() ?? "";
   const contributorsOnly = searchParams.get("contributors") === "1";
+  const reviewersOnly = searchParams.get("reviewers") === "1";
   const sort = pickValue(searchParams.get("sort"), sortOptions);
 
   const [rows, setRows] = useState<AdminUser[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<Record<string, number>>({});
   // Pagination resets whenever the filter set changes.
-  const filterKey = `${role}|${q}|${contributorsOnly ? 1 : 0}|${sort}`;
+  const filterKey = `${role}|${q}|${contributorsOnly ? 1 : 0}|${reviewersOnly ? 1 : 0}|${sort}`;
   const [page, setPage] = useState({ key: filterKey, offset: 0 });
   const offset = page.key === filterKey ? page.offset : 0;
   const setOffset = (next: number | ((o: number) => number)) =>
@@ -217,7 +287,8 @@ function UsersTable() {
           ...(role ? { role } : {}),
           ...(q ? { q } : {}),
           ...(contributorsOnly ? { contributors: 1 as const } : {}),
-          ...(sort === "added" ? { sort: "added" as const } : {}),
+          ...(reviewersOnly ? { reviewers: 1 as const } : {}),
+          ...(sort === "added" || sort === "reviewed" ? { sort } : {}),
           limit,
           offset,
         }),
@@ -239,7 +310,7 @@ function UsersTable() {
     } finally {
       setLoading(false);
     }
-  }, [role, q, contributorsOnly, sort, offset]);
+  }, [role, q, contributorsOnly, reviewersOnly, sort, offset]);
 
   useEffect(() => {
     load();
@@ -405,7 +476,18 @@ function UsersTable() {
   const countsMissing =
     rows.length > 0 && !rows.some((r) => listingCountsOf(r) !== null);
   const showContributionControls =
-    !countsMissing || contributorsOnly || sort !== "";
+    !countsMissing || contributorsOnly || sort === "added";
+  const reviewCountsMissing =
+    rows.length > 0 && !rows.some((r) => reviewCountsOf(r) !== null);
+  const showReviewControls =
+    !reviewCountsMissing || reviewersOnly || sort === "reviewed";
+  // Only offer sorts the API can back (keep the current one selectable).
+  const visibleSortOptions = sortOptions.filter(
+    (o) =>
+      o.value === "" ||
+      o.value === sort ||
+      (o.value === "added" ? showContributionControls : showReviewControls),
+  );
 
   const stats = [
     {
@@ -565,7 +647,7 @@ function UsersTable() {
                 }
                 className={inputClass}
               >
-                <option value="staff">Staff (listings only)</option>
+                <option value="staff">Staff (listings & review)</option>
                 <option value="admin">Admin</option>
                 <option value="user">User</option>
               </select>
@@ -625,23 +707,43 @@ function UsersTable() {
           })}
         </div>
         {showContributionControls ? (
+          <button
+            type="button"
+            aria-pressed={contributorsOnly}
+            title="Only users who added at least one listing"
+            onClick={() =>
+              updateQuery({ contributors: contributorsOnly ? null : "1" })
+            }
+            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold ring-1 transition-colors ${
+              contributorsOnly
+                ? "bg-[#0B4650] text-white shadow-sm ring-[#0B4650]"
+                : "bg-white/80 text-[#0B4650]/70 ring-[#0B4650]/10 hover:bg-white hover:text-[#0B4650]"
+            }`}
+          >
+            <FilePlus2 className="h-3.5 w-3.5" aria-hidden />
+            Contributors only
+          </button>
+        ) : null}
+        {showReviewControls ? (
+          <button
+            type="button"
+            aria-pressed={reviewersOnly}
+            title="Only users who reviewed or published at least one listing"
+            onClick={() =>
+              updateQuery({ reviewers: reviewersOnly ? null : "1" })
+            }
+            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold ring-1 transition-colors ${
+              reviewersOnly
+                ? "bg-[#0B4650] text-white shadow-sm ring-[#0B4650]"
+                : "bg-white/80 text-[#0B4650]/70 ring-[#0B4650]/10 hover:bg-white hover:text-[#0B4650]"
+            }`}
+          >
+            <ClipboardCheck className="h-3.5 w-3.5" aria-hidden />
+            Reviewers only
+          </button>
+        ) : null}
+        {visibleSortOptions.length > 1 ? (
           <>
-            <button
-              type="button"
-              aria-pressed={contributorsOnly}
-              title="Only users who added at least one listing"
-              onClick={() =>
-                updateQuery({ contributors: contributorsOnly ? null : "1" })
-              }
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold ring-1 transition-colors ${
-                contributorsOnly
-                  ? "bg-[#0B4650] text-white shadow-sm ring-[#0B4650]"
-                  : "bg-white/80 text-[#0B4650]/70 ring-[#0B4650]/10 hover:bg-white hover:text-[#0B4650]"
-              }`}
-            >
-              <FilePlus2 className="h-3.5 w-3.5" aria-hidden />
-              Contributors only
-            </button>
             <label className="sr-only" htmlFor="users-sort">
               Sort users
             </label>
@@ -651,7 +753,7 @@ function UsersTable() {
               onChange={(e) => updateQuery({ sort: e.target.value || null })}
               className={`${inputClass} cursor-pointer rounded-full py-2`}
             >
-              {sortOptions.map((o) => (
+              {visibleSortOptions.map((o) => (
                 <option key={o.value} value={o.value}>
                   Sort by: {o.label}
                 </option>
@@ -682,12 +784,13 @@ function UsersTable() {
 
       <div className="overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-[#0B4650]/8">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-left text-sm">
+          <table className="w-full min-w-[1220px] text-left text-sm">
             <thead>
               <tr className="border-b border-[#0B4650]/8 bg-[#F9F8F6]/70 text-[11px] font-bold uppercase tracking-wider text-[#0B4650]/50">
                 <th className="px-5 py-3.5">User</th>
                 <th className="px-5 py-3.5">Role</th>
                 <th className="px-5 py-3.5">Contributions</th>
+                <th className="px-5 py-3.5">Reviews</th>
                 <th className="px-5 py-3.5">Submissions</th>
                 <th className="px-5 py-3.5">Joined</th>
                 <th className="px-5 py-3.5 text-right">Actions</th>
@@ -697,7 +800,7 @@ function UsersTable() {
               {loading
                 ? Array.from({ length: 5 }).map((_, i) => (
                     <tr key={`skeleton-${i}`} className="border-b border-[#0B4650]/5">
-                      <td colSpan={6} className="px-5 py-3">
+                      <td colSpan={7} className="px-5 py-3">
                         <div className="h-9 animate-pulse rounded-xl bg-[#0B4650]/5" />
                       </td>
                     </tr>
@@ -706,15 +809,19 @@ function UsersTable() {
 
               {!loading && rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-5 py-14 text-center">
+                  <td colSpan={7} className="px-5 py-14 text-center">
                     <Users
                       className="mx-auto h-8 w-8 text-[#0B4650]/25"
                       aria-hidden
                     />
                     <p className="mt-3 text-sm font-semibold text-[#0B4650]/70">
-                      {contributorsOnly
-                        ? "No users have added listings yet."
-                        : "No users match these filters."}
+                      {contributorsOnly && reviewersOnly
+                        ? "No users have both added and reviewed listings yet."
+                        : contributorsOnly
+                          ? "No users have added listings yet."
+                          : reviewersOnly
+                            ? "No users have reviewed or published listings yet."
+                            : "No users match these filters."}
                     </p>
                   </td>
                 </tr>
@@ -765,6 +872,9 @@ function UsersTable() {
                           </td>
                           <td className="px-5 py-3.5">
                             <ContributionsCell row={row} />
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <ReviewsCell row={row} />
                           </td>
                           <td className="px-5 py-3.5">
                             {row.role === "staff" || row.role === "admin" ? (
@@ -840,7 +950,7 @@ function UsersTable() {
 
                         {editFor?.id === row.id ? (
                           <tr className="border-b border-[#0B4650]/5 bg-[#F9F8F6]/70">
-                            <td colSpan={6} className="px-5 py-4">
+                            <td colSpan={7} className="px-5 py-4">
                               <form
                                 onSubmit={onEdit}
                                 className="flex flex-wrap items-center gap-3"
@@ -893,7 +1003,7 @@ function UsersTable() {
 
                         {passwordFor?.id === row.id ? (
                           <tr className="border-b border-[#0B4650]/5 bg-[#F9F8F6]/70">
-                            <td colSpan={6} className="px-5 py-4">
+                            <td colSpan={7} className="px-5 py-4">
                               <form
                                 onSubmit={onSetPassword}
                                 className="flex flex-wrap items-center gap-3"

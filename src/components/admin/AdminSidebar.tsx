@@ -22,7 +22,7 @@ import { usePendingReviewCount } from "./usePendingReviewCount";
 const REVIEW_HREF = "/admin/review";
 const AI_SETTINGS_HREF = "/admin/ai-settings";
 /** The only sections staff can open (mirrors the AdminShell route guard). */
-const STAFF_HREFS: readonly string[] = ["/admin/listings", AI_SETTINGS_HREF];
+const STAFF_HREFS: readonly string[] = ["/admin/listings", "/admin/review", AI_SETTINGS_HREF];
 
 const links = [
   { href: "/admin", label: "Dashboard", icon: LayoutDashboard },
@@ -52,8 +52,8 @@ export function AdminSidebar({
 }: AdminSidebarProps) {
   const pathname = usePathname();
   const role = useAdminRole();
-  // Reviewing submissions is admin-only; staff never see the item or badge.
-  const pendingCount = usePendingReviewCount(role === "admin");
+  // Admins and staff both review submissions, so both see the item and badge.
+  const pendingCount = usePendingReviewCount(role === "admin" || role === "staff");
   const visibleLinks =
     role === "staff"
       ? links.filter((link) => STAFF_HREFS.includes(link.href))

@@ -34,7 +34,6 @@ import type {
 import { ApiError } from "@/lib/api/client";
 import { countryFlag, countryName } from "@/lib/countries";
 import { getSupabaseAccessToken } from "@/lib/supabase/client";
-import { useAdminRole } from "@/components/admin/AdminRoleContext";
 
 /** Matches the API's per-file limit. */
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -270,13 +269,8 @@ export default function ImportListingsPage() {
   const [preview, setPreview] = useState<ImportPreviewResult | null>(null);
   const [problemsOnly, setProblemsOnly] = useState(false);
   const [status, setStatus] = useState<ImportCommitStatus>("draft");
-  // Staff may only create drafts (same rule as the admin create endpoint,
-  // which returns 403 FORBIDDEN_STATUS otherwise), so they only see Draft.
-  const role = useAdminRole();
-  const allowedStatusOptions =
-    role === "staff"
-      ? statusOptions.filter((opt) => opt.value === "draft")
-      : statusOptions;
+  // Admins and staff may import in any status (both review and publish events).
+  const allowedStatusOptions = statusOptions;
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [committing, setCommitting] = useState(false);
 

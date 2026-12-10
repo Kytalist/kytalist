@@ -27,6 +27,7 @@ import type {
   ListEnvelope,
   ListingCountryCount,
   ReviewCount,
+  ReviewAction,
   ReviewItem,
   ReviewStatusFilter,
   SignedUpload,
@@ -151,6 +152,10 @@ export async function adminListListings(
     country?: string;
     /** "me" or a user id: listings that user submitted or authored. */
     addedBy?: string;
+    /** "me" or a user id: listings that person reviewed / published (audit log). */
+    reviewedBy?: string;
+    /** Narrows `reviewedBy`; omitted = any of the three. */
+    reviewAction?: ReviewAction;
     limit?: number;
     offset?: number;
   },
@@ -444,10 +449,12 @@ export async function adminListUsers(
   params: {
     role?: string;
     q?: string;
-    /** "added": most listings added first. */
-    sort?: "added";
+    /** "added": most listings added first. "reviewed": most reviews first. */
+    sort?: "added" | "reviewed";
     /** 1: only users who added at least one listing. */
     contributors?: 1;
+    /** 1: only users who reviewed or published at least one listing. */
+    reviewers?: 1;
     limit?: number;
     offset?: number;
   },
@@ -469,6 +476,19 @@ export async function adminListUsers(
     throw new ApiError(message, res.status);
   }
   return (await res.json()) as ListEnvelope<AdminUser>;
+}
+
+/**
+ * The signed-in admin / staff user's own review & publish counts. Returns
+ * `{ data: UserReviewCounts }`; callers validate the shape (older API builds
+ * 404 here).
+ */
+export async function getMyReviewStats(
+  token: string | null,
+): Promise<ItemEnvelope<unknown>> {
+  return adminFetch<ItemEnvelope<unknown>>("/me/review-stats", token, {
+    method: "GET",
+  });
 }
 
 export async function adminUpdateUser(

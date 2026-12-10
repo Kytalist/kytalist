@@ -7,6 +7,7 @@ import {
   ArrowRight,
   BarChart3,
   CalendarDays,
+  ClipboardCheck,
   Eye,
   FileText,
   Globe2,
@@ -41,16 +42,22 @@ import type {
   AuditLogRow,
   TestimonialAdmin,
   UserListingCounts,
+  UserReviewCounts,
   VisitorStats,
 } from "@/lib/api/adminTypes";
 import { useAdminRole } from "@/components/admin/AdminRoleContext";
 import { countryFlag, countryName } from "@/lib/countries";
 import { ContributionChips } from "@/components/admin/ContributionChips";
+import { ReviewChips } from "@/components/admin/ReviewChips";
 import { personName } from "@/lib/admin/attribution";
 import {
   addedByListingsHref,
   listingCountsOf,
 } from "@/lib/admin/contributors";
+import {
+  reviewCountsOf,
+  reviewedByListingsHref,
+} from "@/lib/admin/reviewers";
 import { deriveInitials, deriveLogoStyle } from "@/lib/visual";
 import { getListingStatusMeta } from "@/lib/admin/listingStatus";
 import { ApiError } from "@/lib/api/client";
@@ -182,7 +189,7 @@ const myEventRows: {
  * Counts of listings the signed-in user added, by status. Loads on its own so
  * a failure here never blocks the rest of the dashboard.
  */
-function MyEventsCard() {
+function MyEventsCard({ className = "" }: { className?: string }) {
   const [counts, setCounts] = useState<MyCounts | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -217,6 +224,7 @@ function MyEventsCard() {
       title="My events"
       subtitle="Listings you added"
       icon={UserRound}
+      className={className}
       action={
         <Link
           href="/admin/listings?mine=1"
@@ -229,7 +237,7 @@ function MyEventsCard() {
       {failed ? (
         <Empty>Could not load your listings.</Empty>
       ) : (
-        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-2">
+        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 2xl:grid-cols-2">
           {myEventRows.map(({ status, label }) => {
             const meta = getListingStatusMeta(status);
             return (
@@ -376,6 +384,138 @@ function TopContributorsCard() {
                     </p>
                     <p className="text-[10px] font-bold uppercase tracking-wider text-[#0B4650]/40">
                       added
+                    </p>
+                  </div>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+type Reviewer = { user: AdminUser; counts: UserReviewCounts };
+
+/**
+ * Top 5 people by listings reviewed (approved + rejected), then published,
+ * each linking to the listings they acted on. Counts come from the audit log.
+ * An API without per-user review counts shows a note instead of numbers.
+ */
+function TopReviewersCard() {
+  const [rows, setRows] = useState<Reviewer[] | null>(null);
+  const [state, setState] = useState<"ok" | "failed" | "unsupported">("ok");
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getSupabaseAccessToken();
+        const res = await adminListUsers(token, {
+          reviewers: 1,
+          sort: "reviewed",
+          limit: 5,
+        });
+        if (cancelled) return;
+        const withCounts = res.data.flatMap((user) => {
+          const counts = reviewCountsOf(user);
+          return counts ? [{ user, counts }] : [];
+        });
+        if (res.data.length > 0 && withCounts.length === 0) {
+          setState("unsupported");
+          return;
+        }
+        // Re-sort locally too, in case the API ignored `sort=reviewed`.
+        setRows(
+          withCounts
+            .filter((r) => r.counts.reviewed + r.counts.published > 0)
+            .sort(
+              (a, b) =>
+                b.counts.reviewed - a.counts.reviewed ||
+                b.counts.published - a.counts.published ||
+                (b.counts.lastReviewedAt ?? "").localeCompare(
+                  a.counts.lastReviewedAt ?? "",
+                ),
+            )
+            .slice(0, 5),
+        );
+      } catch {
+        if (!cancelled) setState("failed");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <Panel
+      title="Top reviewers"
+      subtitle="Most listings reviewed"
+      icon={ClipboardCheck}
+      action={
+        <Link
+          href="/admin/users?reviewers=1&sort=reviewed"
+          className="text-xs font-bold text-[#0B4650]/55 transition-colors hover:text-[#0B4650]"
+        >
+          View all
+        </Link>
+      }
+    >
+      {state === "failed" ? (
+        <Empty>Could not load reviewers.</Empty>
+      ) : state === "unsupported" ? (
+        <Empty>Review counts are not available yet.</Empty>
+      ) : rows === null ? (
+        <ul className="space-y-2">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <li
+              key={i}
+              className="h-12 animate-pulse rounded-2xl bg-[#0B4650]/5"
+            />
+          ))}
+        </ul>
+      ) : rows.length === 0 ? (
+        <Empty>No one has reviewed listings yet.</Empty>
+      ) : (
+        <ul className="divide-y divide-[#0B4650]/6">
+          {rows.map(({ user, counts }, i) => {
+            const name = personName(user) ?? "Unknown";
+            const logo = deriveLogoStyle(user.id);
+            return (
+              <li key={user.id} className="py-1.5 first:pt-0 last:pb-0">
+                <Link
+                  href={reviewedByListingsHref(user.id)}
+                  aria-label={`${name}: ${counts.reviewed} reviewed (${counts.approved} approved, ${counts.rejected} rejected), ${counts.published} published`}
+                  className="-mx-2 flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors hover:bg-[#F9F8F6] focus-visible:outline-2 focus-visible:outline-[#0B4650]"
+                >
+                  <span className="w-4 shrink-0 text-center text-[11px] font-bold text-[#0B4650]/45">
+                    {i + 1}
+                  </span>
+                  <span
+                    aria-hidden
+                    className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-full font-display text-[11px] font-bold sm:flex ${logo.tint} ${logo.text}`}
+                  >
+                    {deriveInitials(name, 2)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className="truncate text-sm font-semibold text-[#0B4650]"
+                      title={user.email}
+                    >
+                      {name}
+                    </p>
+                    <div className="mt-1">
+                      <ReviewChips counts={counts} />
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="font-display text-sm font-bold text-[#0B4650]">
+                      {counts.reviewed}
+                    </p>
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#0B4650]/40">
+                      reviewed
                     </p>
                   </div>
                 </Link>
@@ -901,9 +1041,10 @@ export default function AdminDashboardPage() {
         ))}
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <MyEventsCard />
+      <div className="grid gap-6 lg:grid-cols-2 2xl:grid-cols-3">
+        <MyEventsCard className="lg:col-span-2 2xl:col-span-1" />
         <TopContributorsCard />
+        {isAdmin ? <TopReviewersCard /> : null}
       </div>
 
       {isAdmin ? <VisitorsByCountryCard /> : null}

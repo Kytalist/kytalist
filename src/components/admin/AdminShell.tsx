@@ -102,7 +102,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
 
 const STAFF_HOME = "/admin/listings";
 /** Route prefixes staff may open; everything else redirects to STAFF_HOME. */
-const STAFF_ROUTES = [STAFF_HOME, "/admin/ai-settings"];
+const STAFF_ROUTES = [STAFF_HOME, "/admin/review", "/admin/ai-settings"];
 
 function AdminGuard({ children }: { children: ReactNode }) {
   const router = useRouter();

@@ -75,6 +75,11 @@ export type AdminUser = {
    * because older API builds omit it; hide the numbers when missing.
    */
   listingCounts?: UserListingCounts;
+  /**
+   * Review / publish actions this user took, from the audit log. Optional
+   * because older API builds omit it; hide the numbers when missing.
+   */
+  reviewCounts?: UserReviewCounts;
   createdAt: string;
   updatedAt: string;
 };
@@ -89,6 +94,30 @@ export type UserListingCounts = {
   last30Days: number;
   /** ISO time of their most recently added listing. */
   lastAddedAt: string | null;
+};
+
+/** What a reviewer did to a listing (`reviewAction` on `/admin/listings`). */
+export type ReviewAction = "approved" | "rejected" | "published";
+
+/**
+ * Per-person review & publish counts, built from the audit log (history, so
+ * they never drop when someone else acts on the listing later).
+ * `GET /admin/users` → `reviewCounts`; `GET /me/review-stats` → `data`.
+ */
+export type UserReviewCounts = {
+  /** approved + rejected. */
+  reviewed: number;
+  /** Moves from In review (or Rejected) into Published. */
+  approved: number;
+  /** Moves into Rejected. */
+  rejected: number;
+  /** Every move into Published (a re-publish counts again). */
+  published: number;
+  /** Distinct listings this person ever published. */
+  publishedListings: number;
+  last30Days: { reviewed: number; published: number };
+  /** ISO time of their latest approve / reject. */
+  lastReviewedAt: string | null;
 };
 
 export type AdminStats = {

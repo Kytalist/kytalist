@@ -17,6 +17,7 @@ import {
   UserRound,
   XCircle,
 } from "lucide-react";
+import { MyReviewStats } from "@/components/admin/MyReviewStats";
 import { RejectNoteForm } from "@/components/admin/RejectNoteForm";
 import { notifyReviewCountChanged } from "@/components/admin/usePendingReviewCount";
 import {
@@ -172,6 +173,8 @@ function ReviewQueue() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
+  // Bumped after each approve / reject so "Your reviews" stays current.
+  const [statsKey, setStatsKey] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -225,6 +228,7 @@ function ReviewQueue() {
       await adminApproveSubmission(token, item.id);
       removeFromList(item.id);
       setNotice(`“${item.title}” was approved and is now live.`);
+      setStatsKey((k) => k + 1);
       notifyReviewCountChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Approve failed");
@@ -243,6 +247,7 @@ function ReviewQueue() {
       setRejectingId(null);
       removeFromList(item.id);
       setNotice(`“${item.title}” was rejected.`);
+      setStatsKey((k) => k + 1);
       notifyReviewCountChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Reject failed");
@@ -265,6 +270,7 @@ function ReviewQueue() {
             Listings sent for review, oldest first. Approve to publish, or
             reject with a note the sender will see.
           </p>
+          <MyReviewStats refreshKey={statsKey} className="mt-3" />
         </div>
         <button
           type="button"

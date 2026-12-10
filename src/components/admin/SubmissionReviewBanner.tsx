@@ -30,7 +30,7 @@ type Props = {
   sourceUrl: string | null;
   submittedAt: string | null;
   reviewNote: string | null;
-  /** Only admins may approve or reject. */
+  /** Admins and staff may approve or reject. */
   canReview: boolean;
   disabled?: boolean;
   /** Runs before approving (e.g. to save unsaved edits). Throw to abort. */
